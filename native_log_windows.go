@@ -19,6 +19,7 @@ const maxEventLogMessageBytes = 16 << 10
 // ReportEvent is safe for concurrent use; mu only guards release racing
 // writes.
 type eventLogWriter struct {
+	opener
 	mu  sync.RWMutex
 	log *eventlog.Log
 }
@@ -27,7 +28,7 @@ type eventLogWriter struct {
 // the event source ("iqlog" when empty). Register the source once with
 // InstallEventLogSource so records render without a "description cannot be
 // found" notice.
-func prepareNativeLog(cfg Config) (nativeLogWriter, error) {
+func prepareNativeLog(cfg Config, ws *writerState) (nativeLogWriter, error) {
 	source := cfg.ApplicationName
 	if source == "" {
 		source = "iqlog"
@@ -36,7 +37,7 @@ func prepareNativeLog(cfg Config) (nativeLogWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &eventLogWriter{log: log}, nil
+	return &eventLogWriter{opener: opener{ws}, log: log}, nil
 }
 
 // Write implements io.Writer. Records written through it are reported as

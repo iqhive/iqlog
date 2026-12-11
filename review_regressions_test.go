@@ -84,12 +84,12 @@ func (r *recordingCloser) Close() error { r.closed++; return nil }
 
 func TestOwnedWriterRefusesWritesAfterRelease(t *testing.T) {
 	rc := &recordingCloser{}
-	w := newOwnedWriter(rc)
+	w := &ownedWriter{Writer: rc, closer: rc}
 	if _, err := w.Write([]byte("before")); err != nil {
 		t.Fatal(err)
 	}
-	w.(*ownedWriter).release()
-	w.(*ownedWriter).release()
+	w.release()
+	w.release()
 	if rc.closed != 1 {
 		t.Fatalf("closed %d times, want once", rc.closed)
 	}
@@ -337,7 +337,7 @@ func TestDetectedColorIsNotForced(t *testing.T) {
 	if l.Config().Color {
 		t.Fatal("Config() reports detected colour as forced")
 	}
-	if !l.config.Load().color {
+	if !startsColored(l) {
 		t.Fatal("terminal writer not coloured")
 	}
 	var buf bytes.Buffer
@@ -362,7 +362,7 @@ func TestDetectedColorIsNotForced(t *testing.T) {
 	if err := l.SetWriter(pty); err != nil {
 		t.Fatal(err)
 	}
-	if !l.config.Load().color {
+	if !startsColored(l) {
 		t.Fatal("SetWriter to a terminal did not detect colour")
 	}
 }

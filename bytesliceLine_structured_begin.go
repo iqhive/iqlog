@@ -239,6 +239,9 @@ func (e *Event) writeInitialJSON(level Level) {
 }
 
 func (e *Event) writeInitialConsole(level Level) {
+	if e.color && !e.config.colorForced {
+		e.color = e.logger.writer.active.Load().terminal
+	}
 	if e.color {
 		e.output = append(e.output, ansiColourPrefix(level)...)
 	} else {

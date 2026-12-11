@@ -339,6 +339,19 @@ func (e *Event) Err(err error) *Event {
 	return e.Str("error", err.Error())
 }
 
+// errorText returns err.Error(). A non-nil error can still hold a nil its
+// method dereferences, so a panic there becomes text, as it does in log/slog.
+func errorText(err error) (text string) {
+	defer func() {
+		if v := recover(); v != nil {
+			text = panicText(v)
+		}
+	}()
+	return err.Error()
+}
+
+func panicText(v any) string { return fmt.Sprintf("!PANIC: %v", v) }
+
 // Stringer adds value.String() under name. A nil value, including a typed
 // nil pointer whose String method would dereference it, adds nothing.
 func (e *Event) Stringer(name string, value fmt.Stringer) *Event {

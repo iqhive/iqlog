@@ -58,6 +58,14 @@ func installFakeNative(l *Logger, fake *fakeNativeWriter) {
 	l.writer.active.Store(&outputState{out: fake, configured: fake, native: fake, concurrent: true})
 }
 
+// markNativeLog sets the NativeLog flag on the writer in use, as setConfig
+// does for Config{NativeLog: true} on supported platforms.
+func markNativeLog(l *Logger) {
+	state := *l.writer.active.Load()
+	state.nativeLog = true
+	l.writer.active.Store(&state)
+}
+
 func TestNativeSeverityFor(t *testing.T) {
 	want := map[Level]nativeSeverity{
 		LevelTrace:   nativeSeverityDebug,
@@ -350,7 +358,7 @@ func TestWriterMethodsClearNativeLogFlag(t *testing.T) {
 		"SetAsyncWriter": func(l *Logger) error { return l.setAsyncWriter(io.Discard, 10, OverflowBlock) },
 	} {
 		l := MustNew(Config{Writer: &syncBuffer{}})
-		l.updateConfig(func(cfg *loggerConfig) { cfg.nativeLog = true })
+		markNativeLog(l)
 		if !l.Config().NativeLog {
 			t.Fatalf("%s: precondition failed", name)
 		}

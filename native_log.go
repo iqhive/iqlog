@@ -6,7 +6,6 @@ import (
 	"io"
 	"reflect"
 	"sync"
-	"sync/atomic"
 )
 
 var (
@@ -21,43 +20,53 @@ var (
 	errNativeLogCGO = errors.New("iqlog: native system log on macOS requires cgo (CGO_ENABLED=1)")
 )
 
+// levelWriter is implemented by destinations that take a record's level along
+// with its text.
+type levelWriter interface {
+	writeLevel(level Level, p []byte) (int, error)
+}
+
 // nativeLogWriter is implemented by the platform-native system log writers
 // (os_log on macOS, the Event Log on Windows). It is level-aware so records
 // keep their severity in the system log, and releasable so writer
 // replacement and Close free the platform handle.
 type nativeLogWriter interface {
 	io.Writer
-	writeLevel(level Level, p []byte) (int, error)
+	levelWriter
 	release()
 }
 
+// opener is embedded in the handles iqlog opens itself and records which
+// logger did. Config().Writer and GetWriter() hand a handle out, so another
+// logger may be writing to it, and that logger must not release it.
+type opener struct{ state *writerState }
+
+func (o opener) openedBy(ws *writerState) bool { return o.state == ws }
+
 // ownedWriter wraps a writer this package opened itself, currently the syslog
-// connection dialled by prepareSyslog and setSyslogHost. Caller-supplied
-// writers must never be closed by the logger, so ownership is recorded here
-// rather than inferred from an io.Closer assertion: retireWriter closes only
-// what iqlog opened.
+// connection dialled by prepareSyslog. Caller-supplied writers must never be
+// closed by the logger, so ownership is recorded here rather than inferred
+// from an io.Closer assertion: retireWriter closes only what iqlog opened.
 type ownedWriter struct {
 	io.Writer
 	closer io.Closer
-	once   sync.Once
-	// closed makes release terminal. The syslog writer underneath re-dials
-	// on the first Write after Close, and a connection opened that way has
-	// no owner left to close it, so a late write is refused instead.
-	closed atomic.Bool
-}
-
-func newOwnedWriter(w io.Writer) io.Writer {
-	closer, ok := w.(io.Closer)
-	if !ok {
-		return w
-	}
-	return &ownedWriter{Writer: w, closer: closer}
+	opener
+	// tag is the syslog tag the connection was dialled with.
+	tag string
+	// mu makes release wait for a write in progress, and closed makes it
+	// terminal. The syslog writer underneath re-dials on the first Write after
+	// Close, and a connection opened that way has no owner left to close it,
+	// so a late write is refused instead.
+	mu     sync.Mutex
+	closed bool
 }
 
 // Write refuses to write once the connection has been released, so a
 // stale writer handle cannot silently reopen a connection nobody closes.
 func (w *ownedWriter) Write(p []byte) (int, error) {
-	if w.closed.Load() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
 		return 0, ErrClosed
 	}
 	return w.Writer.Write(p)
@@ -65,86 +74,59 @@ func (w *ownedWriter) Write(p []byte) (int, error) {
 
 // release satisfies the releasable interface retireWriter looks for.
 func (w *ownedWriter) release() {
-	w.once.Do(func() {
-		w.closed.Store(true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.closed {
+		w.closed = true
 		_ = w.closer.Close()
-	})
+	}
 }
 
 // sameWriter reports whether a and b are the same writer.
 //
 // Comparing two io.Writer values directly panics when their dynamic type is
 // identical and not comparable, which a caller-supplied writer may well be:
-// any struct with a slice, map, or func field qualifies. Writer identity is
-// only ever used to skip work that is harmless to repeat, so a writer whose
-// type cannot be compared is simply reported as different.
+// any struct with a slice, map, or func field qualifies, and so does one whose
+// interface field holds such a value. Writer identity is only ever used to
+// skip work that is harmless to repeat, so a writer that cannot be compared is
+// simply reported as different.
 func sameWriter(a, b io.Writer) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	ta := reflect.TypeOf(a)
-	if ta != reflect.TypeOf(b) || !ta.Comparable() {
-		return false
-	}
-	return a == b
+	return reflect.ValueOf(a).Comparable() && a == b
 }
 
-// retireWriter shuts down a writer that is no longer active: async writers
-// are drained and stopped, and native system log handles and connections
-// iqlog opened itself are released unless keep still uses the same
-// underlying writer. That reuse happens legitimately when Config().Writer or
-// GetWriter() is fed back into SetConfig or the Set*Writer methods, and
-// releasing the handle then would leave the logger silently dead.
+// retireWriter shuts down a writer ws no longer uses: its queue is drained and
+// stopped, and a native system log handle or connection it opened itself is
+// released unless keep still uses the same underlying writer. That reuse
+// happens legitimately when Config().Writer or GetWriter() is fed back into
+// SetConfig or the Set*Writer methods, and releasing the handle then would
+// leave the logger silently dead.
+//
+// A queue or handle that another logger opened stays open, because that logger
+// may still be using it. The records ws put in such a queue are written before
+// retireWriter returns, as they are for its own.
 //
 // Writer identity goes through sameWriter because keep may be a
 // caller-supplied value whose type cannot be compared.
-func retireWriter(old, keep io.Writer) error {
-	inner := old
+func (ws *writerState) retireWriter(old, keep io.Writer) error {
 	var err error
-	if async, ok := old.(*asyncWriter); ok {
+	if async, ok := old.(*asyncWriter); ok && async.writeMu == &ws.writeMu {
 		err = async.Close()
-		inner = async.out
+		old = async.out
 	}
-	if async, ok := keep.(*asyncWriter); ok {
-		keep = async.out
+	if async, ok := old.(*asyncWriter); ok {
+		async.Flush()
+		return err
 	}
-	if native, ok := inner.(interface{ release() }); ok && !sameWriter(inner, keep) {
-		native.release()
+	if handle, ok := old.(interface{ openedBy(*writerState) bool }); ok && !handle.openedBy(ws) {
+		return err
+	}
+	if handle, ok := old.(interface{ release() }); ok && !sameWriter(old, behindQueues(keep)) {
+		handle.release()
 	}
 	return err
-}
-
-// installedDestination records in the configuration snapshot that a writer
-// method installed w as the explicit destination, so a Config() round-trip
-// through SetConfig reproduces it instead of resurrecting whatever it
-// replaced. NativeLog and SyslogHost are cleared because SetConfig gives them
-// precedence over Writer; the writer mode follows the installed wrapper so the
-// round-trip keeps queueing; and colour is re-detected against the new
-// destination, because detection is only meaningful for the writer actually in
-// use. Called under writer.mu so the snapshot and the active routing are never
-// observed disagreeing.
-func (l *Logger) installedDestination(w io.Writer, mode WriterMode) {
-	inner := w
-	aw, async := w.(*asyncWriter)
-	if async {
-		inner = aw.out
-	}
-	l.updateConfig(func(cfg *loggerConfig) {
-		cfg.nativeLog = false
-		cfg.syslogHost = ""
-		if async {
-			if mode == WriterSync {
-				// SetWriter(GetWriter()) installs the live queue as it is
-				mode = WriterAsync
-			}
-			cfg.writerMode = mode
-			cfg.bufferSize = cap(aw.ch)
-			cfg.overflowPolicy = aw.policy
-		} else {
-			cfg.writerMode = WriterSync
-		}
-		cfg.color = cfg.effectiveColor(inner)
-	})
 }
 
 // nativeSeverity abstracts platform-native severity levels so the level

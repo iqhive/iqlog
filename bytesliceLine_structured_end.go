@@ -107,7 +107,7 @@ func (bsl *Event) finish() {
 		copied = unsafe.SliceData(line) != unsafe.SliceData(bsl.output)
 	}
 
-	owned := bsl.logger.writeRecord(line, bsl.level)
+	owned := bsl.logger.writeRecord(line, bsl.level, false)
 	// An async writer takes ownership of line and recycles it once written.
 	// When line was the sanitized copy, the event's own buffer was not handed
 	// over and stays pooled with the event; when the copy was written

@@ -58,6 +58,7 @@ func (s nativeSeverity) osLogType() uint8 {
 // osLogWriter writes records to Apple's unified logging system (os_log).
 // os_log is safe for concurrent use; mu only guards release racing writes.
 type osLogWriter struct {
+	opener
 	mu     sync.RWMutex
 	handle C.os_log_t
 }
@@ -65,7 +66,7 @@ type osLogWriter struct {
 // prepareNativeLog creates an os_log writer. ApplicationName becomes the
 // os_log subsystem ("iqlog" when empty), so records are filterable with
 // `log stream --predicate 'subsystem == "<ApplicationName>"'`.
-func prepareNativeLog(cfg Config) (nativeLogWriter, error) {
+func prepareNativeLog(cfg Config, ws *writerState) (nativeLogWriter, error) {
 	subsystem := cfg.ApplicationName
 	if subsystem == "" {
 		subsystem = "iqlog"
@@ -79,7 +80,7 @@ func prepareNativeLog(cfg Config) (nativeLogWriter, error) {
 	if handle == nil {
 		return nil, errNativeLogUnavailable
 	}
-	return &osLogWriter{handle: handle}, nil
+	return &osLogWriter{opener: opener{ws}, handle: handle}, nil
 }
 
 // Write implements io.Writer. Records written through it land at the

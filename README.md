@@ -164,12 +164,29 @@ Prefer constructing a complete `Config` over applying setters one by one. A
 complete value makes dependencies explicit and installs a coherent immutable
 configuration snapshot. `Config()` returns a copy of the current configuration;
 `SetConfig` replaces it and transitions the writer lifecycle safely.
-`GetWriter` returns the active writer (the async wrapper in async modes) while
-`Config().Writer` returns the configured inner writer, so do not feed
-`GetWriter()` back into `SetConfig` or `SetWriter`: that would nest an async
-writer inside another. Reconfiguration publishes the new writer before the new
-format snapshot, so a lock-free reader can briefly observe the new writer with
-the old format; that window is acknowledged and benign.
+`GetWriter` returns the active writer, which is the logger's queue in the async
+modes, while `Config().Writer` returns the destination behind it. You can pass
+either back to `SetConfig` or `SetWriter`: a logger never queues behind its own
+queue. Do not wrap the queue in a writer of your own, though. After
+`SetWriter(io.MultiWriter(log.GetWriter(), extra))` on an async logger, the next
+record waits forever for a lock it already holds. To add a destination, wrap the
+one behind the queue:
+
+```go
+cfg := log.Config()
+cfg.Writer = io.MultiWriter(cfg.Writer, extra)
+if err := log.SetConfig(cfg); err != nil {
+	return err
+}
+```
+
+`SyslogHost` and `NativeLog` take precedence over `Writer`, so this adds nothing
+to a logger that uses one of them. To send records to syslog and elsewhere, leave
+`SyslogHost` empty, dial `log/syslog` yourself, and wrap that connection.
+
+Reconfiguration publishes the new writer before the new format snapshot, so a
+lock-free reader can briefly observe the new writer with the old format; that
+window is acknowledged and benign.
 
 Each field is explained in the section that covers its feature; the
 [table of contents](#contents) lists them in the order they usually matter.
@@ -424,7 +441,9 @@ UTF-8 are replaced with U+FFFD so records stay parseable by strict JSON readers.
 ## Persistent Fields
 
 `WithFields`, `WithError`, and `WithContext` return logger copies. The copies
-share the original writer lifecycle and immutable configuration snapshot.
+share the original writer lifecycle and start from its configuration snapshot.
+Replacing the writer through any of them moves them all; any other setting you
+change later, such as the level, applies only to the logger you change it on.
 
 ```go
 serviceLog := log.WithFields(map[string]any{
@@ -799,6 +818,10 @@ log := iqlog.MustNew(iqlog.Config{
 })
 ```
 
+The connection keeps the tag it was dialled with. After `SetApplicationName`,
+call `SetConfig(log.Config())` to dial again under the new name. `SetSyslogHost`
+does so too, but like `SetWriter` it leaves the logger in `WriterSync` mode.
+
 The connection is dialled by the logger, so it is closed when the writer is
 replaced or the logger is closed. `NativeLog` takes precedence over
 `SyslogHost` when both are set. On Windows, `SyslogHost` falls back to
@@ -822,7 +845,8 @@ log := iqlog.MustNew(iqlog.Config{
 defer log.Close()
 ```
 
-`BufferSize` is a record count and defaults to 1000 when zero.
+`BufferSize` is a record count. It defaults to 1000 when zero and can be at most
+16,777,216.
 
 ### Overflow Policies
 
@@ -986,6 +1010,15 @@ Logger copies from `WithFields`, `WithError`, and `WithContext` share that lock
 with the original. Separate `Logger` values do not: two loggers pointed at one
 destination serialize only if that destination does it itself.
 
+A record that is waiting for the lock when the writer is replaced goes to the new
+writer, and one that is waiting when the logger is closed is dropped.
+`SetWriter`, `SetConfig`, and `Close` do not wait for a synchronous write that
+has already started, so it can still be finishing on the old destination when
+they return. Closing a regular file at that point is safe, because `os.File`
+completes the write first; a destination of your own has to do the same. A
+retired queue is drained before the call returns. While it drains, a record
+logged through the new writer can be written ahead of the queued ones.
+
 A destination that panics does not take the logger with it. A synchronous
 write releases the shared lock on its way out, so the panic reaches the call
 site that chose to log and later records still go through. A background write
@@ -1000,7 +1033,11 @@ The logger closes only the writers it opened itself. A syslog connection dialled
 from `SyslogHost` is closed when it is replaced or when the logger is closed, and
 an async or ring writer is drained and stopped. A writer supplied through
 `Config.Writer` or `SetWriter` belongs to the caller and is never closed, so
-handing the logger `os.Stderr` or a shared file stays safe.
+handing the logger `os.Stderr` or a shared file stays safe. The same holds for a
+queue or connection taken from another logger with `GetWriter` or
+`Config().Writer`: only the logger that opened it closes it. While such a queue
+is open, that logger also reports the write errors and dropped records of the
+others that use it.
 
 ## Performance Guidance
 
