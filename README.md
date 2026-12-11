@@ -15,7 +15,7 @@ console and newline-delimited JSON output, optional caller and context fields,
 and synchronous or buffered writers. The common disabled and typed structured
 paths are designed to remain allocation-free.
 
-> Requires Go 1.25 or newer.
+> Requires Go 1.27 or newer.
 
 ## Contents
 
