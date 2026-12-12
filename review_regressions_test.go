@@ -655,7 +655,7 @@ func TestTrimRepoPathCoversReposModulesAndRootPackages(t *testing.T) {
 	}()
 	mainModulePrefix, mainModuleRootPrefix, mainModuleRootTrim = "example.com/app/", "example.com/app.", len("example.com/")
 	modulePaths = map[string]struct{}{}
-	for _, path := range []string{"example.com/app", "github.com/iqhive/netsplain", "github.com/iqhive/netsplain/tools", "bitbucket.org/iqhive/tool/v2", "go.example.org/lib", "go.example.org/lib/nested", "gopkg.in/yaml.v3", "local"} {
+	for _, path := range []string{"example.com/app", "example.com/app_test", "example.com/app.js", "github.com/iqhive/netsplain", "github.com/iqhive/netsplain/tools", "bitbucket.org/iqhive/tool/v2", "go.example.org/lib", "go.example.org/lib/nested", "gopkg.in/yaml.v3", "local"} {
 		addModulePath(path)
 	}
 	for in, want := range map[string]string{
@@ -668,6 +668,13 @@ func TestTrimRepoPathCoversReposModulesAndRootPackages(t *testing.T) {
 		"main.main":                         "main.main",
 		"example.com/app.RootLog.func1":     "app.RootLog.func1",
 		"example.com/app/internal/x.F[...]": "internal/x.F[...]",
+		// its external root test package, and a sibling whose name goes on
+		// after a dot
+		"example.com/app_test.TestRoot":   "app_test.TestRoot",
+		"example.com/app.js/pkg.Log":      "pkg.Log",
+		"example.com/app.js/pkg.(*T).Log": "pkg.(*T).Log",
+		"example.com/app%2ejs.Log":        "app%2ejs.Log",
+		"example.com/app.min/unknown/x.F": "example.com/app.min/unknown/x.F",
 		// code hosts lose host/owner/repository, whatever the module
 		"github.com/iqhive/netsplain/pkg/client.(*Client).runQoSTestWithRequest": "pkg/client.(*Client).runQoSTestWithRequest",
 		"github.com/iqhive/netsplain.Run":                                        "netsplain.Run",
@@ -680,6 +687,7 @@ func TestTrimRepoPathCoversReposModulesAndRootPackages(t *testing.T) {
 		"github.com/other/repo.js/x.F":                                           "x.F",
 		"github.com/other/repo%2ejs.F":                                           "repo%2ejs.F",
 		"gitlab.com/group/proj/a/b.F":                                            "a/b.F",
+		"gitlab.com/group/team/tool/sub.F":                                       "tool/sub.F",
 		"github.com/owneronly.F":                                                 "github.com/owneronly.F",
 		// other dependency modules lose their module path
 		"go.example.org/lib/http2.(*Framer).Write": "http2.(*Framer).Write",
@@ -720,6 +728,9 @@ func TestTrimRepoPathCoversReposModulesAndRootPackages(t *testing.T) {
 	}
 	// this module's own root package is trimmed to its package name
 	mainModulePrefix, mainModuleRootPrefix, mainModuleRootTrim, modulePaths = savePrefix, saveRoot, saveTrim, saveModules
+	if _, ok := modulePaths[strings.TrimSuffix(mainModulePrefix, "/")+"_test"]; !ok {
+		t.Error("the main module's external root test package is not known")
+	}
 	buf := &syncBuffer{}
 	l := MustNew(Config{Format: FormatJSON, Writer: buf, CallerDepth: 1})
 	l.Info("here")

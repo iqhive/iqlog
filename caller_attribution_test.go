@@ -387,6 +387,12 @@ func TestCallerAttributionFramePredicates(t *testing.T) {
 		{"stdlib log", "log.Printf", "log.go", false, true},
 		{"stdlib slog", "log/slog.Info", "logger.go", false, true},
 		{"stdlib slog method", "log/slog.(*Logger).Info", "logger.go", false, true},
+		{"stdlib slog value method", "log/slog.Value.Resolve", "value.go", false, true},
+		{"stdlib log closure", "log.Println.func1", "log.go", false, true},
+		{"runtime closure", "runtime.main.func1", "proc.go", false, true},
+		{"runtime generic", "runtime.callCleanup[...]", "mcleanup.go", false, true},
+		{"package below runtime", "runtime/debug.Stack", "stack.go", false, false},
+		{"package below slog", "log/slog/internal/buffer.New", "buffer.go", false, false},
 		{"user module starting log", "log.example.com/x.Fn", "log.go", false, false},
 		{"user module starting runtime", "runtime.example/x.Fn", "runtime.go", false, false},
 		{"user package named log", "github.com/acme/log.Foo", "log.go", false, false},
@@ -481,7 +487,7 @@ func TestCallerPathModesRenderRepositoryFrame(t *testing.T) {
 		for _, jsonMode := range []bool{false, true} {
 			e := &Event{config: &loggerConfig{callerPathMode: tc.mode}, captureCaller: 1, jsonMode: jsonMode}
 			e.callerData.set(callerFuncName(fn, tc.mode), file, line)
-			e.addCallers()
+			e.addCallers(nil)
 			want := tc.console
 			if jsonMode {
 				want = tc.json

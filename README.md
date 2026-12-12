@@ -542,7 +542,9 @@ Set `CallerDepth` to include function and file information. `CallerDepth = N`
 reports the N-th frame at or above the library boundary; `N=1` is the direct
 caller of the logging entry point. If fewer than N frames exist, no caller is
 emitted. The bounded scan examines at most 32 frames, so a caller deeper than
-that window is also reported as absent. Caller lookup is disabled by default
+that window is also reported as absent. A log call that is itself the operand
+of a `go` statement, or of a `defer` that a panic runs, has no calling
+function, so its record names none. Caller lookup is disabled by default
 because it has a cost.
 
 ```go
@@ -573,9 +575,11 @@ file is always the base name and line.
 `CallerPathRelative` cuts host, owner, and repository off a package on
 `github.com`, `bitbucket.org`, or `gitlab.com`, so
 `bitbucket.org/org/tool/v2/sub.F` reads `v2/sub.F`, and a function in the
-repository's root package keeps its package name, `repo.Run`. A module hosted
-elsewhere, such as `go.uber.org/zap`, loses its module path as recorded in the
-binary's build information. Standard-library functions are left unchanged.
+repository's root package keeps its package name, `repo.Run`. A GitLab project
+in a subgroup keeps its own name too: `gitlab.com/group/team/tool/sub.F` reads
+`tool/sub.F`. A module hosted elsewhere, such as `go.uber.org/zap`, loses its
+module path as recorded in the binary's build information. Standard-library
+functions are left unchanged.
 `CallerPathShort` keeps only the package's own name, whatever the host or
 module. `CallerPathFile` drops the function entirely, and JSON records omit the
 `func` key. Explicit callers passed to `EventAt` are reported as given, except
@@ -764,14 +768,15 @@ Behaviour worth knowing:
   before that.
 
 The handler adds no allocations of its own for typed records that carry a
-program counter, including caller capture from that counter. Zero-PC fallback
-uses a live-stack scan only when caller capture is enabled. A record made of typed
-attributes through the handler costs a few times a native typed event, and
-most of that is slog's own record construction and program-counter capture,
-which every handler pays. The `SlogHandler` benchmarks in [`bench/`](bench/)
-compare it with the standard library, zerolog, and phuslu handlers on
-equivalent payloads. Keep application hot paths on `InfoEvent()` and reserve
-the handler for code you do not control.
+program counter. Capturing the caller from that counter adds none either,
+except inside an inlined or generic function, where it allocates each time the
+call site changes. Zero-PC fallback uses a live-stack scan only when caller
+capture is enabled. A record made of typed attributes through the handler costs
+a few times a native typed event, and most of that is slog's own record
+construction and program-counter capture, which every handler pays. The
+`SlogHandler` benchmarks in [`bench/`](bench/) compare it with the standard
+library, zerolog, and phuslu handlers on equivalent payloads. Keep application
+hot paths on `InfoEvent()` and reserve the handler for code you do not control.
 
 ### Native System Logs
 

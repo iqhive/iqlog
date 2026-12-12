@@ -42,7 +42,8 @@ var _ slog.Handler = (*slogHandler)(nil)
 //     Caller output never includes frames
 //     from iqlog or its legacy package family. A call site's resolved caller
 //     is remembered on the pooled event, so a hot call site pays for the
-//     symbol lookup once rather than on every record.
+//     symbol lookup once rather than on every record. That lookup allocates
+//     for a call site inside an inlined or generic function.
 //   - LogValuer values are resolved, in WithAttrs as well as in records.
 //     Attributes with an empty key and an empty value are dropped.
 //

@@ -257,7 +257,7 @@ func TestJSONTimePrefixCacheAcrossCallerAndUnrepresentableYears(t *testing.T) {
 // and a buffer too small to hold the timestamp, through both the nanosecond
 // entry a time.Time takes and the microsecond entry the fast clock takes.
 func TestDefaultJSONTimestampEncoderMatchesLayout(t *testing.T) {
-	e := &Event{timeSecond: invalidTimestampSecond}
+	e := &Event{timePrefix: epochTimePrefix}
 	for _, tm := range append(append([]time.Time{}, goldenClock...),
 		time.Date(2026, 8, 29, 14, 3, 12, 999, time.UTC),
 		time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -298,7 +298,7 @@ func BenchmarkTimeNow(b *testing.B) {
 }
 
 func BenchmarkDefaultJSONTimestamp(b *testing.B) {
-	e := &Event{timeSecond: invalidTimestampSecond, output: make([]byte, 0, 512)}
+	e := &Event{timePrefix: epochTimePrefix, output: make([]byte, 0, 512)}
 	sec, usec := int64(1787680992), int64(481947)
 	for i := 0; i < b.N; i++ {
 		e.output = e.output[:0]
