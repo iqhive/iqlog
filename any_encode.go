@@ -24,6 +24,7 @@ package iqlog
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"reflect"
 	"strconv"
@@ -66,11 +67,18 @@ var jsonEncoderPool = sync.Pool{New: func() any {
 // intermediate result. On error nothing has been appended: Encode marshals
 // into its own buffer and writes only a complete encoding. A marshal error
 // is not sticky on the encoder -- only a Write failure is, and the sink
-// never fails -- so the encoder goes back to the pool either way.
-func appendMarshalJSON(dst []byte, v any) ([]byte, error) {
+// never fails -- so the encoder goes back to the pool either way. A panic in
+// a marshal method becomes an error too, but leaves the encoder half way, so
+// that one is not used again.
+func appendMarshalJSON(dst []byte, v any) (out []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			out, err = dst, fmt.Errorf("panic: %v", p)
+		}
+	}()
 	pe := jsonEncoderPool.Get().(*pooledJSONEncoder)
 	pe.sink.dst = dst
-	err := pe.enc.Encode(v)
+	err = pe.enc.Encode(v)
 	dst = pe.sink.dst
 	pe.sink.dst = nil
 	jsonEncoderPool.Put(pe)
@@ -106,6 +114,9 @@ type structPlan struct {
 	// ptr is set when the planned type is *T: the interface data word is
 	// then the struct address itself rather than a pointer to a boxed copy.
 	ptr bool
+	// canRecurse is set when a field encoding/json skips could make fmt go
+	// round for ever.
+	canRecurse bool
 }
 
 var (
@@ -225,7 +236,7 @@ func planKindSupported(k reflect.Kind) bool {
 // unexported fields are skipped, `json:"-"` drops a field, a bare tag name
 // renames it, and everything else is refused.
 func compileStructPlan(t reflect.Type) *structPlan {
-	p := &structPlan{}
+	p := &structPlan{canRecurse: typeCanRecurse(t)}
 	st := t
 	if t.Kind() == reflect.Pointer {
 		p.ptr = true

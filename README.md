@@ -758,6 +758,10 @@ Behaviour worth knowing:
   raw JSON. `slog.Logger` discards it; call `Handle` directly to see it.
 - Attributes with an empty key and an empty value are dropped, as
   `slog.JSONHandler` does. An empty key with a value is emitted.
+- `With` reads the values it is given, so every record shows them as they were
+  then. The exception is a JSON logger that is switched to the console: its
+  first console record reads them again, so do not change a map given to `With`
+  before that.
 
 The handler adds no allocations of its own for typed records that carry a
 program counter, including caller capture from that counter. Zero-PC fallback
@@ -984,8 +988,8 @@ envelope by default. No configuration is required.
   JSON, so compaction is lossless. It also rejects arguments that are not
   valid UTF-8 -- `encoding/json` does not check that, but JSON text has to be
   UTF-8 -- substituting `null` and reporting the reason through `BuildError`.
-  `Any` falls back to escaped text when a custom `MarshalJSON` returns
-  ill-formed UTF-8, for the same reason.
+  When a custom `MarshalJSON` returns ill-formed UTF-8, `Any` replaces each
+  such byte with U+FFFD, for the same reason.
 - **The envelope too.** Text that reaches the envelope from configuration or
   from an explicit caller is escaped where it is written: a custom
   `TimestampLayout`, and the function and file passed to `EventAt`. The

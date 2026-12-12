@@ -63,6 +63,9 @@ func appendMsgArg(dst []byte, arg any, jsonMode bool) []byte {
 	case bool:
 		return strconv.AppendBool(dst, v)
 	}
+	if fmtRecurses(arg) {
+		arg = recursionText(arg)
+	}
 	if !jsonMode {
 		return fmt.Appendf(dst, "%v", arg)
 	}
