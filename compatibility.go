@@ -25,14 +25,21 @@ func NewIQLogger(jsonMode bool) *Logger {
 // Deprecated: use New with Config.
 func NewGlobalIQLogger() *Logger { return MustNew(Config{IncludeTime: true, CallerDepth: 1}) }
 
-// Init configures the package default logger.
-// Deprecated: use SetDefault(New(Config{...})).
+// Init configures the package default logger. When syslogHost cannot be
+// dialled, it logs that to standard error and keeps writing there.
+// Deprecated: use SetDefault(MustNew(Config{...})).
 func Init(applicationName, syslogHost string, debugMode bool) {
-	level := LevelInfo
+	cfg := Config{ApplicationName: applicationName, SyslogHost: syslogHost, IncludeTime: true, CallerDepth: 1}
 	if debugMode {
-		level = LevelDebug
+		cfg.Level = LevelDebug
 	}
-	SetDefault(MustNew(Config{ApplicationName: applicationName, SyslogHost: syslogHost, Level: level, IncludeTime: true, CallerDepth: 1}))
+	l, err := New(cfg)
+	if err != nil {
+		cfg.SyslogHost = ""
+		l = MustNew(cfg)
+		l.Errorf("ERROR: Unable to init syslog to (%s): %v", syslogHost, err)
+	}
+	SetDefault(l)
 }
 
 // Warning is an alias for Warn.

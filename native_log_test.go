@@ -3,6 +3,8 @@ package iqlog
 import (
 	"errors"
 	"io"
+	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -97,6 +99,21 @@ func TestTrimRecordNewline(t *testing.T) {
 	for in, want := range cases {
 		if got := string(trimRecordNewline([]byte(in))); got != want {
 			t.Errorf("trimRecordNewline(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The os_log types are repeated in Go, so a wrong one compiles. They are read
+// from the source because these tests seldom run on a Mac; the values are those
+// of os_log_type_t in <os/log.h>.
+func TestOSLogTypes(t *testing.T) {
+	src, err := os.ReadFile("native_log_darwin_cgo.go")
+	if err != nil {
+		t.Skip(err)
+	}
+	for name, want := range map[string]string{"Default": "0x00", "Info": "0x01", "Debug": "0x02", "Error": "0x10", "Fault": "0x11"} {
+		if !regexp.MustCompile(`\bosLogType` + name + `\s+= ` + want + `\s`).Match(src) {
+			t.Errorf("osLogType%s is not %s", name, want)
 		}
 	}
 }

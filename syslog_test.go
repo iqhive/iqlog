@@ -4,6 +4,9 @@ package iqlog
 
 import (
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,5 +90,34 @@ func TestSyslogHostIsRecordedWithConnection(t *testing.T) {
 	<-done
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Init has no error to return, and a logging library must not end the program
+// it serves, so a host that cannot be dialled leaves standard error in use.
+func TestInitWithUnusableSyslogHost(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stderr")
+	out, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger, stderr := Default(), os.Stderr
+	defer func() {
+		SetDefault(logger)
+		os.Stderr = stderr
+		_ = out.Close()
+	}()
+	os.Stderr = out
+	Init("app", "127.0.0.1:99999", true) // no such port, and no lookup to find out
+	Debug("still here")
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(text); !strings.Contains(got, "Unable to init syslog to (127.0.0.1:99999)") || !strings.Contains(got, "still here") {
+		t.Errorf("standard error holds %q", got)
+	}
+	if cfg := Default().Config(); cfg.ApplicationName != "app" || cfg.CallerDepth != 1 || cfg.SyslogHost != "" || cfg.Level != LevelDebug {
+		t.Errorf("Init installed %+v", cfg)
 	}
 }

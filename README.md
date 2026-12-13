@@ -1134,7 +1134,7 @@ historical helpers remain as adapters:
 
 | Historical API | Preferred API |
 | --- | --- |
-| `NewIQLogger(false)` | `New(Config{Format: FormatConsole})` |
+| `NewIQLogger(false)` | `New(Config{IncludeTime: true})` |
 | `NewIQLogger(true)` | `New(Config{Format: FormatJSON})` |
 | `NewGlobalIQLogger()` | `New(Config{IncludeTime: true, CallerDepth: 1})` |
 | `InfoWith()` | `InfoEvent()` |
@@ -1144,7 +1144,7 @@ historical helpers remain as adapters:
 
 The historical context-first `Log(ctx, level, ...)` signature cannot coexist
 with `Log(level, ...)` because Go has no function overloading. See
-[`MIGRATION.md`](MIGRATION.md) for the complete mapping, including how
+[`MIGRATION.md`](MIGRATION.md) for the rest of the mapping, including how
 `log/slog` calls translate to typed events.
 
 `SetNewLine` is retained as a compatibility no-op. Every record is complete, and
