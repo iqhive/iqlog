@@ -783,13 +783,17 @@ func TestAnyCyclicValueDoesNotOverflowTheStack(t *testing.T) {
 
 func TestLevelSettingsAreClampedConsistently(t *testing.T) {
 	l := MustNew(Config{Writer: io.Discard})
-	for _, tc := range []struct {
-		set  Level
-		want Level
-	}{
+	type setting struct{ set, want Level }
+	settings := []setting{
 		{LevelUnknown, LevelInfo}, {Level(-5), LevelTrace}, {LevelWarn, LevelWarn},
-		{LevelFatal + 1, LevelFatal + 1}, {Level(1 << 32), LevelFatal + 1}, {Level(math.MaxInt), LevelFatal + 1}, {Level(1 << 31), LevelFatal + 1},
-	} {
+		{LevelFatal + 1, LevelFatal + 1}, {Level(math.MaxInt), LevelFatal + 1},
+	}
+	if strconv.IntSize == 64 {
+		// cut to 32 bits these are zero and negative
+		one := Level(1)
+		settings = append(settings, setting{one << 32, LevelFatal + 1}, setting{one << 31, LevelFatal + 1})
+	}
+	for _, tc := range settings {
 		l.SetLevel(tc.set)
 		if got := l.Level(); got != tc.want {
 			t.Errorf("SetLevel(%d): Level() = %d, want %d", tc.set, got, tc.want)
@@ -811,7 +815,7 @@ func TestLevelSettingsAreClampedConsistently(t *testing.T) {
 	if buf.Len() != 0 || l.Enabled(LevelFatal) {
 		t.Fatalf("huge level did not suppress: %q enabled=%v", buf.String(), l.Enabled(LevelFatal))
 	}
-	l = MustNew(Config{Writer: &buf, Level: Level(-1 << 40)})
+	l = MustNew(Config{Writer: &buf, Level: Level(math.MinInt)})
 	l.Trace("kept")
 	if !strings.Contains(buf.String(), "kept") || !l.Enabled(LevelTrace) {
 		t.Fatalf("negative level did not enable trace: %q", buf.String())

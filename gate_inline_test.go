@@ -2,6 +2,7 @@ package iqlog
 
 import (
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -14,6 +15,9 @@ import (
 func TestGateConstructorsInline(t *testing.T) {
 	if testing.Short() {
 		t.Skip("rebuilds the package with -gcflags=-m")
+	}
+	if strconv.IntSize == 32 {
+		t.Skip("386 and arm compile an atomic load as a call, which is over the budget")
 	}
 	goTool, err := exec.LookPath("go")
 	if err != nil {

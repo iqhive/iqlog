@@ -259,16 +259,15 @@ func TestWriteErrorAccumulation(t *testing.T) {
 	}
 }
 
-// a typed-nil error must not panic
+// a typed-nil error is no error: it must neither panic nor add a field
 func TestTypedNilErr(t *testing.T) {
-	defer func() {
-		if r := recover(); r != nil {
-			t.Logf("NOTE: Err(typed-nil) panics: %v", r)
-		}
-	}()
 	var e *myErr
-	l := MustNew(Config{Format: FormatJSON, Writer: &syncBuffer{}, Level: LevelInfo})
+	buf := &syncBuffer{}
+	l := MustNew(Config{Format: FormatJSON, Writer: buf, Level: LevelInfo})
 	l.InfoEvent().Err(e).Msg("m")
+	if got, want := buf.String(), `{"level":"INFO","message":"m"}`+"\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
 }
 
 type myErr struct{}
@@ -680,11 +679,6 @@ func TestHeavyRandomSweep(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestProbeJSONValidAcceptsBadUTF8(t *testing.T) {
-	raw := []byte("\"\xd9\"")
-	t.Logf("json.Valid(%q) = %v, utf8.Valid = %v", raw, json.Valid(raw), utf8.Valid(raw))
 }
 
 type badMarshaler struct{}

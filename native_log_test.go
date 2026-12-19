@@ -388,30 +388,19 @@ func TestWriterMethodsClearNativeLogFlag(t *testing.T) {
 	}
 }
 
-func TestNativeLogPlainWriteUsesUnknownLevel(t *testing.T) {
-	fake := &fakeNativeWriter{}
-	if n, err := fake.Write([]byte("raw\n")); err != nil || n != 4 {
-		t.Fatalf("Write = %d, %v", n, err)
-	}
-	records := fake.snapshot()
-	if len(records) != 1 || records[0].level != LevelUnknown || records[0].msg != "raw" {
-		t.Fatalf("records = %+v", records)
-	}
-}
-
 func TestSanitizeSyslogTag(t *testing.T) {
 	cases := map[string]string{
-		"":              "",
-		"myapp":         "myapp",
-		"myapp-v1.2/7":  "myapp-v1.2/7",
-		"my app":        "my_app",
-		"a[b]:c>d":      "a_b__c_d",
-		"a<b":            "a_b",
-		"<134>tag":       "_134_tag",
+		"":                "",
+		"myapp":           "myapp",
+		"myapp-v1.2/7":    "myapp-v1.2/7",
+		"my app":          "my_app",
+		"a[b]:c>d":        "a_b__c_d",
+		"a<b":             "a_b",
+		"<134>tag":        "_134_tag",
 		"a<b>c[d]e:f g>h": "a_b_c_d_e_f_g_h",
-		"a  b::[[::]]":  "a__b________",
-		"a\nb\tc\x7fd": "a_b_c_d",
-		"a\x00b\x1fc":   "a_b_c",
+		"a  b::[[::]]":    "a__b________",
+		"a\nb\tc\x7fd":    "a_b_c_d",
+		"a\x00b\x1fc":     "a_b_c",
 		"café-日本語":        "café-日本語",
 	}
 	for in, want := range cases {

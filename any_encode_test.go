@@ -108,7 +108,7 @@ type planStr string
 func TestStructPlanMatchesEncodingJSON(t *testing.T) {
 	bench := planBench{"15", 16, 123.2}
 	values := []any{
-		&bench, bench, planBench{}, (*planBench)(nil), &planBench{Rate: "<&>\u2028\xff\"\\\n", Low: math.MinInt64, High: 1e-7},
+		&bench, bench, planBench{}, (*planBench)(nil), &planBench{Rate: "<&>\u2028\xff\"\\\n", Low: math.MinInt, High: 1e-7},
 		planAllKinds{S: "s", B: true, I: -1, I8: -128, I16: -32768, I32: math.MinInt32, I64: math.MinInt64, U: 1, U8: 255, U16: 65535, U32: math.MaxUint32, U64: math.MaxUint64, Uptr: 42, F32: 123.2, F64: 1e21},
 		&planAllKinds{F32: 1e-7, F64: 0.000001},
 		planRenamed{A: "a", B: 1, C: 2, D: true, e: 3, F: 0.5},

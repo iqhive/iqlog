@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/iqhive/iqlog"
@@ -80,8 +82,17 @@ func TestLegacyCompatibilityAdapters(t *testing.T) {
 	logger.LogFWithFields(context.Background(), iqlog.LevelInfo, nil, "formatted=%d", 5)
 	iqlog.Flush()
 
-	if buf.Len() == 0 {
-		t.Fatal("legacy adapters produced no output")
+	var records []string
+	for line := range strings.Lines(buf.String()) {
+		_, record, _ := strings.Cut(line, "] ") // after the timestamp
+		records = append(records, strings.TrimSuffix(record, "\n"))
+	}
+	want := []string{
+		"WARN warning", "WARN warning=2", "WARN warning 3", "INFO key=value event",
+		"WARN method event", "INFO field=4 fields", "INFO formatted=5",
+	}
+	if !slices.Equal(records, want) {
+		t.Fatalf("legacy adapters wrote %q, want %q", records, want)
 	}
 	if iqlog.GetWriter() != buf {
 		t.Fatal("legacy writer adapter returned wrong writer")
