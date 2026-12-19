@@ -1080,51 +1080,54 @@ compare saved outputs with `benchstat`.
 
 ## Benchmarks
 
-The comparative suite in [`bench/`](bench/) drives iqlog, `rs/zerolog`,
-`phuslu/log`, and the standard library through the same payloads: the same
-fields, the same message, no timestamp and no caller unless the row says so,
-and `io.Discard` as the destination. The numbers below were measured on
-2026-09-24, on the tree of the commit that added this section, with Go 1.27.1
-on an AMD EPYC 9474F, pinned to one core (`taskset -c 15`, `-cpu 1`), five
-runs each, medians in ns/op. Every cell
-is allocation-free unless it says otherwise.
+The comparative suite in [`bench/`](bench/) logs the same fields and the same
+message through iqlog, `rs/zerolog`, `phuslu/log`, and the standard library,
+with `io.Discard` as the destination. iqlog writes a timestamp or a source only
+where the row says so. A dagger (†) marks a library that writes a timestamp in a
+row that does not ask for one, so compare that cell with iqlog's timestamp row
+as well. The numbers were measured on 2026-12-25, on the tree of the commit that
+updated this table, with Go 1.27.5 on an AMD EPYC 9474F (`-cpu 1`). Each is the
+median, in ns/op, of 40 passes over the suite. Every cell is allocation-free
+unless it says otherwise.
 
 | Benchmark | iqlog | zerolog | phuslu/log | log/slog |
 |---|---|---|---|---|
-| Disabled record | 1.0 | 8.7 | 1.9 | 6.8 |
-| Typed event, three fields | 133 | 154 | 156 | 1216 (2 allocs) |
-| Typed event with UTC timestamp | 162 | 268 | 168 | n/a |
-| Formatted message, three fields | 168 | 300 (1 alloc) | 277 | 783 (1 alloc) |
-| Three fields plus a struct through `Any` | 251 | 734 (3 allocs) | 459 | 1353 |
-| slog handler, disabled | 20 | 20 | 21 | 21 |
-| slog handler, three attributes | 468 | 607 | 471 | 1106 (2 allocs) |
-| slog handler with timestamp | 474 | 608 | 543 | n/a |
-| slog handler, groups | 386 | 644 | 401 | 697 |
-| slog handler with source | 496 | n/a | 648 | 2295 (8 allocs) |
-| slog handler, console format | 469 | n/a | n/a | 1051 |
+| Disabled record | 1.2 | 4.3 | 2.2 | 8.0 |
+| Typed event, three fields | 159 | 182 | 190† | 1434† (2 allocs) |
+| Typed event with UTC timestamp | 197 | 523 | 196 | n/a |
+| Formatted message, three fields | 209 | 388 (1 alloc) | 329† | 1752† (3 allocs) |
+| Three fields plus a struct through `Any` | 302 | 900 (3 allocs) | 602† | 2117† (2 allocs) |
+| slog handler, disabled | 22 | 22 | 22 | 24 |
+| slog handler, three attributes | 582 | 728† | 597† | 1427† (2 allocs) |
+| slog handler with timestamp | 585 | 990 | 718 | n/a |
+| slog handler, groups | 467 | 818† | 466† | 896† |
+| slog handler with source | 622 | n/a | 819† | 2896† (8 allocs) |
+| slog handler, console format | 593 | n/a | n/a | 1376† |
 
-Parallel benchmarks (`RunParallel`, eight cores, `taskset -c 8-15 ... -cpu 8`):
+Parallel benchmarks (`RunParallel`, `-cpu 8`):
 
 | Benchmark | iqlog | zerolog | phuslu/log | log/slog |
 |---|---|---|---|---|
-| Typed event, three fields | 17 | 38 | 30 | n/a |
-| slog handler, three attributes | 59 | 82 | 71 | 325 (2 allocs) |
+| Typed event, three fields | 26 | 42 | 32† | n/a |
+| slog handler, three attributes | 86 | 114† | 98† | 306† (2 allocs) |
 
-Two rows are close: the slog handler with three attributes leads phuslu by
-about 1%, and the disabled slog handler is a three-way tie at the 20 ns floor
-that slog's own record construction sets for every handler. Both were
-confirmed with interleaved runs of prebuilt binaries on the same core, which
-hold their variance to about 1%. The host was shared with an unrelated job
-during these runs (load average about 19 on 16 cores), which mostly widens the
-competitors' allocating paths; pinning keeps the iqlog rows within a few
-percent between runs. The raw output is checked in as
-[`bench/results.txt`](bench/results.txt). Numbers depend on hardware, Go
-version, payload, and writer configuration, so measure in your own
-environment before relying on them:
+Four rows are too close to call: the typed event with a UTC timestamp, the slog
+handler with three attributes and the one with groups, where iqlog and
+phuslu/log are within 3% of each other, and the disabled slog handler, where
+slog's own record construction sets a floor of about 22 ns for every library.
+The host was shared with other jobs during these runs (load average about 60 on
+48 cores), which makes every row slower than it is on an idle machine, so
+compare the columns rather than the absolute numbers.
+
+The medians are checked in as [`bench/results.txt`](bench/results.txt). Numbers
+depend on hardware, Go version, payload, and writer configuration, so measure in
+your own environment before relying on them:
 
 ```bash
 cd bench
-taskset -c 15 go test -run '^$' -bench . -benchmem -count=5 -cpu 1 .
+for pass in $(seq 40); do
+	go test -run '^$' -bench . -benchmem -benchtime 100ms -count 1 -cpu 1 .
+done
 ```
 
 ## Migration And Compatibility
