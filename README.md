@@ -298,7 +298,7 @@ if err != nil {
 }
 
 log := iqlog.MustNew(iqlog.Config{Level: level})
-log.Log(level, "configured logging")
+log.Logf(iqlog.LevelInfo, "minimum level is %s", level)
 ```
 
 `Print`, `Printf`, and `Println` log at info level. `ParseLevel` accepts `trace`,
@@ -887,7 +887,7 @@ By default, synchronous writes are serialized so an ordinary `io.Writer` does
 not receive concurrent calls. Set `ConcurrentWriter` only when the destination
 explicitly supports concurrent writes.
 
-![iqlog: an eight-slot asynchronous log queue demonstrates block, drop, and synchronous fallback overflow policies](docs/async_queue.gif)
+![iqlog: a three-slot asynchronous log queue demonstrates block, drop, and synchronous fallback overflow policies](docs/async_queue.gif)
 
 <!-- VCR: ASYNC_QUEUE
 Render brief: "Buffer Under Pressure"
@@ -900,7 +900,7 @@ Canvas and timing:
 
 Layout:
 - Left: producers `G1`, `G2`, and `G3`, each emitting numbered record capsules.
-- Center: an eight-slot horizontal queue labeled `BUFFER SIZE = 8`.
+- Center: a three-slot horizontal queue labeled `BUFFER SIZE = 3`.
 - Right: a deliberately slow writer represented by a tape head consuming one
   capsule at a time. Below it, counters for `ACCEPTED`, `WRITTEN`, and `DROPPED`.
 
@@ -925,7 +925,7 @@ Storyboard:
 Accuracy constraints:
 - Do not depict `WriterRing` as lock-free or as a circular overwrite buffer.
 - `OverflowSync` must not visually overtake already accepted queued records.
-- Suggested alt text: "An eight-slot asynchronous log queue demonstrates block,
+- Suggested alt text: "A three-slot asynchronous log queue demonstrates block,
   drop, and synchronous fallback overflow policies."
 -->
 
