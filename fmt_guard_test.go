@@ -113,6 +113,8 @@ func TestFormattedValueContainingItself(t *testing.T) {
 	verbs := strings.Fields("%v %+v %#v %s %q %x %X %b %d %o %t %c %U %e %w %z %T %p %8.3v %[1]v")
 	const text = " %v %+v %s %q %x %X %8.3v %[1]v " // the verbs that ask for an Error or String method
 	m, s, tree := loops()
+	back := []*loopErr{{nil}}
+	back[0].V = back // a verb that follows the pointer goes on as %v, which does not
 	for name, tc := range map[string]struct {
 		v    any
 		ends string // the verbs that fmt finishes
@@ -132,6 +134,7 @@ func TestFormattedValueContainingItself(t *testing.T) {
 		"holds a Stringer":        {[]any{loopText{m}}, text + "%T %p "},
 		"holds an error":          {[]error{&loopErr{m}}, text + "%#v %b %d %o %w %T %p "},
 		"holds a pointer":         {[]*loopHidden{{"", m}}, " %v %+v %#v %x %X %b %d %o %w %T %p %8.3v %[1]v "},
+		"points back":             {back, " " + strings.Join(verbs, " ") + " "},
 		"keyed by a pointer":      {map[*loopHidden]int{{"", m}: 1}, " %v %+v %#v %x %X %b %d %o %w %T %p %8.3v %[1]v "},
 	} {
 		for _, verb := range verbs {

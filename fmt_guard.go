@@ -272,8 +272,9 @@ func (path fmtPath) holdsValue(v reflect.Value) bool {
 		return false
 	}
 	if t.Kind() == reflect.Pointer {
-		path.rules = 0 // fmt calls no methods there, and shows further pointers as addresses
-		return path.holdsValue(pointee(v))
+		// From here on fmt calls no methods and shows pointers as addresses, so
+		// that it can end at a map or slice which it has come through before.
+		return fmtPath{}.holdsValue(pointee(v))
 	}
 	if t.Kind() == reflect.Struct {
 		for i := range v.NumField() {
