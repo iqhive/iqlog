@@ -62,14 +62,17 @@ func TestTimestampLayouts(t *testing.T) {
 	for _, layout := range []string{"2006", "2006-01-02T15:04:05.000", "2006-01-02T15:04:05.000000", time.RFC3339Nano, time.RFC822} {
 		t.Run(layout, func(t *testing.T) {
 			sb := &syncBuffer{}
-			l := MustNew(Config{Format: FormatJSON, Writer: sb, JSONTimeMode: JSONTimeCustom, TimestampLayout: layout})
+			l := MustNew(Config{Format: FormatJSON, Writer: sb, JSONTimeMode: JSONTimeCustom, TimestampLayout: layout,
+				// time.Parse does not accept every zone that RFC822 formats
+				Now: func() time.Time { return time.Now().UTC() }})
 			l.Info("message")
 			var record map[string]any
 			if err := json.Unmarshal([]byte(sb.String()), &record); err != nil {
 				t.Fatal(err)
 			}
-			if record["time"] == "" {
-				t.Fatal("missing timestamp")
+			stamp, _ := record["time"].(string)
+			if _, err := time.Parse(layout, stamp); err != nil {
+				t.Fatalf("timestamp %v: %v", record["time"], err)
 			}
 		})
 	}

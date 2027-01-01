@@ -15,7 +15,7 @@ console and newline-delimited JSON output, optional caller and context fields,
 and synchronous or buffered writers. The common disabled and typed structured
 paths are designed to remain allocation-free.
 
-> Requires Go 1.25 or newer.
+> Requires Go 1.27 or newer.
 
 ## Contents
 
@@ -164,12 +164,29 @@ Prefer constructing a complete `Config` over applying setters one by one. A
 complete value makes dependencies explicit and installs a coherent immutable
 configuration snapshot. `Config()` returns a copy of the current configuration;
 `SetConfig` replaces it and transitions the writer lifecycle safely.
-`GetWriter` returns the active writer (the async wrapper in async modes) while
-`Config().Writer` returns the configured inner writer, so do not feed
-`GetWriter()` back into `SetConfig` or `SetWriter`: that would nest an async
-writer inside another. Reconfiguration publishes the new writer before the new
-format snapshot, so a lock-free reader can briefly observe the new writer with
-the old format; that window is acknowledged and benign.
+`GetWriter` returns the active writer, which is the logger's queue in the async
+modes, while `Config().Writer` returns the destination behind it. You can pass
+either back to `SetConfig` or `SetWriter`: a logger never queues behind its own
+queue. Do not wrap the queue in a writer of your own, though. After
+`SetWriter(io.MultiWriter(log.GetWriter(), extra))` on an async logger, the next
+record waits forever for a lock it already holds. To add a destination, wrap the
+one behind the queue:
+
+```go
+cfg := log.Config()
+cfg.Writer = io.MultiWriter(cfg.Writer, extra)
+if err := log.SetConfig(cfg); err != nil {
+	return err
+}
+```
+
+`SyslogHost` and `NativeLog` take precedence over `Writer`, so this adds nothing
+to a logger that uses one of them. To send records to syslog and elsewhere, leave
+`SyslogHost` empty, dial `log/syslog` yourself, and wrap that connection.
+
+Reconfiguration publishes the new writer before the new format snapshot, so a
+lock-free reader can briefly observe the new writer with the old format; that
+window is acknowledged and benign.
 
 Each field is explained in the section that covers its feature; the
 [table of contents](#contents) lists them in the order they usually matter.
@@ -281,7 +298,7 @@ if err != nil {
 }
 
 log := iqlog.MustNew(iqlog.Config{Level: level})
-log.Log(level, "configured logging")
+log.Logf(iqlog.LevelInfo, "minimum level is %s", level)
 ```
 
 `Print`, `Printf`, and `Println` log at info level. `ParseLevel` accepts `trace`,
@@ -424,7 +441,9 @@ UTF-8 are replaced with U+FFFD so records stay parseable by strict JSON readers.
 ## Persistent Fields
 
 `WithFields`, `WithError`, and `WithContext` return logger copies. The copies
-share the original writer lifecycle and immutable configuration snapshot.
+share the original writer lifecycle and start from its configuration snapshot.
+Replacing the writer through any of them moves them all; any other setting you
+change later, such as the level, applies only to the logger you change it on.
 
 ```go
 serviceLog := log.WithFields(map[string]any{
@@ -523,7 +542,9 @@ Set `CallerDepth` to include function and file information. `CallerDepth = N`
 reports the N-th frame at or above the library boundary; `N=1` is the direct
 caller of the logging entry point. If fewer than N frames exist, no caller is
 emitted. The bounded scan examines at most 32 frames, so a caller deeper than
-that window is also reported as absent. Caller lookup is disabled by default
+that window is also reported as absent. A log call that is itself the operand
+of a `go` statement, or of a `defer` that a panic runs, has no calling
+function, so its record names none. Caller lookup is disabled by default
 because it has a cost.
 
 ```go
@@ -554,9 +575,11 @@ file is always the base name and line.
 `CallerPathRelative` cuts host, owner, and repository off a package on
 `github.com`, `bitbucket.org`, or `gitlab.com`, so
 `bitbucket.org/org/tool/v2/sub.F` reads `v2/sub.F`, and a function in the
-repository's root package keeps its package name, `repo.Run`. A module hosted
-elsewhere, such as `go.uber.org/zap`, loses its module path as recorded in the
-binary's build information. Standard-library functions are left unchanged.
+repository's root package keeps its package name, `repo.Run`. A GitLab project
+in a subgroup keeps its own name too: `gitlab.com/group/team/tool/sub.F` reads
+`tool/sub.F`. A module hosted elsewhere, such as `go.uber.org/zap`, loses its
+module path as recorded in the binary's build information. Standard-library
+functions are left unchanged.
 `CallerPathShort` keeps only the package's own name, whatever the host or
 module. `CallerPathFile` drops the function entirely, and JSON records omit the
 `func` key. Explicit callers passed to `EventAt` are reported as given, except
@@ -739,16 +762,21 @@ Behaviour worth knowing:
   raw JSON. `slog.Logger` discards it; call `Handle` directly to see it.
 - Attributes with an empty key and an empty value are dropped, as
   `slog.JSONHandler` does. An empty key with a value is emitted.
+- `With` reads the values it is given, so every record shows them as they were
+  then. The exception is a JSON logger that is switched to the console: its
+  first console record reads them again, so do not change a map given to `With`
+  before that.
 
 The handler adds no allocations of its own for typed records that carry a
-program counter, including caller capture from that counter. Zero-PC fallback
-uses a live-stack scan only when caller capture is enabled. A record made of typed
-attributes through the handler costs a few times a native typed event, and
-most of that is slog's own record construction and program-counter capture,
-which every handler pays. The `SlogHandler` benchmarks in [`bench/`](bench/)
-compare it with the standard library, zerolog, and phuslu handlers on
-equivalent payloads. Keep application hot paths on `InfoEvent()` and reserve
-the handler for code you do not control.
+program counter. Capturing the caller from that counter adds none either,
+except inside an inlined or generic function, where it allocates each time the
+call site changes. Zero-PC fallback uses a live-stack scan only when caller
+capture is enabled. A record made of typed attributes through the handler costs
+a few times a native typed event, and most of that is slog's own record
+construction and program-counter capture, which every handler pays. The
+`SlogHandler` benchmarks in [`bench/`](bench/) compare it with the standard
+library, zerolog, and phuslu handlers on equivalent payloads. Keep application
+hot paths on `InfoEvent()` and reserve the handler for code you do not control.
 
 ### Native System Logs
 
@@ -799,6 +827,10 @@ log := iqlog.MustNew(iqlog.Config{
 })
 ```
 
+The connection keeps the tag it was dialled with. After `SetApplicationName`,
+call `SetConfig(log.Config())` to dial again under the new name. `SetSyslogHost`
+does so too, but like `SetWriter` it leaves the logger in `WriterSync` mode.
+
 The connection is dialled by the logger, so it is closed when the writer is
 replaced or the logger is closed. `NativeLog` takes precedence over
 `SyslogHost` when both are set. On Windows, `SyslogHost` falls back to
@@ -822,7 +854,8 @@ log := iqlog.MustNew(iqlog.Config{
 defer log.Close()
 ```
 
-`BufferSize` is a record count and defaults to 1000 when zero.
+`BufferSize` is a record count. It defaults to 1000 when zero and can be at most
+16,777,216.
 
 ### Overflow Policies
 
@@ -854,7 +887,7 @@ By default, synchronous writes are serialized so an ordinary `io.Writer` does
 not receive concurrent calls. Set `ConcurrentWriter` only when the destination
 explicitly supports concurrent writes.
 
-![iqlog: an eight-slot asynchronous log queue demonstrates block, drop, and synchronous fallback overflow policies](docs/async_queue.gif)
+![iqlog: a three-slot asynchronous log queue demonstrates block, drop, and synchronous fallback overflow policies](docs/async_queue.gif)
 
 <!-- VCR: ASYNC_QUEUE
 Render brief: "Buffer Under Pressure"
@@ -867,7 +900,7 @@ Canvas and timing:
 
 Layout:
 - Left: producers `G1`, `G2`, and `G3`, each emitting numbered record capsules.
-- Center: an eight-slot horizontal queue labeled `BUFFER SIZE = 8`.
+- Center: a three-slot horizontal queue labeled `BUFFER SIZE = 3`.
 - Right: a deliberately slow writer represented by a tape head consuming one
   capsule at a time. Below it, counters for `ACCEPTED`, `WRITTEN`, and `DROPPED`.
 
@@ -892,7 +925,7 @@ Storyboard:
 Accuracy constraints:
 - Do not depict `WriterRing` as lock-free or as a circular overwrite buffer.
 - `OverflowSync` must not visually overtake already accepted queued records.
-- Suggested alt text: "An eight-slot asynchronous log queue demonstrates block,
+- Suggested alt text: "A three-slot asynchronous log queue demonstrates block,
   drop, and synchronous fallback overflow policies."
 -->
 
@@ -960,8 +993,8 @@ envelope by default. No configuration is required.
   JSON, so compaction is lossless. It also rejects arguments that are not
   valid UTF-8 -- `encoding/json` does not check that, but JSON text has to be
   UTF-8 -- substituting `null` and reporting the reason through `BuildError`.
-  `Any` falls back to escaped text when a custom `MarshalJSON` returns
-  ill-formed UTF-8, for the same reason.
+  When a custom `MarshalJSON` returns ill-formed UTF-8, `Any` replaces each
+  such byte with U+FFFD, for the same reason.
 - **The envelope too.** Text that reaches the envelope from configuration or
   from an explicit caller is escaped where it is written: a custom
   `TimestampLayout`, and the function and file passed to `EventAt`. The
@@ -986,6 +1019,15 @@ Logger copies from `WithFields`, `WithError`, and `WithContext` share that lock
 with the original. Separate `Logger` values do not: two loggers pointed at one
 destination serialize only if that destination does it itself.
 
+A record that is waiting for the lock when the writer is replaced goes to the new
+writer, and one that is waiting when the logger is closed is dropped.
+`SetWriter`, `SetConfig`, and `Close` do not wait for a synchronous write that
+has already started, so it can still be finishing on the old destination when
+they return. Closing a regular file at that point is safe, because `os.File`
+completes the write first; a destination of your own has to do the same. A
+retired queue is drained before the call returns. While it drains, a record
+logged through the new writer can be written ahead of the queued ones.
+
 A destination that panics does not take the logger with it. A synchronous
 write releases the shared lock on its way out, so the panic reaches the call
 site that chose to log and later records still go through. A background write
@@ -1000,7 +1042,11 @@ The logger closes only the writers it opened itself. A syslog connection dialled
 from `SyslogHost` is closed when it is replaced or when the logger is closed, and
 an async or ring writer is drained and stopped. A writer supplied through
 `Config.Writer` or `SetWriter` belongs to the caller and is never closed, so
-handing the logger `os.Stderr` or a shared file stays safe.
+handing the logger `os.Stderr` or a shared file stays safe. The same holds for a
+queue or connection taken from another logger with `GetWriter` or
+`Config().Writer`: only the logger that opened it closes it. While such a queue
+is open, that logger also reports the write errors and dropped records of the
+others that use it.
 
 ## Performance Guidance
 
@@ -1034,51 +1080,54 @@ compare saved outputs with `benchstat`.
 
 ## Benchmarks
 
-The comparative suite in [`bench/`](bench/) drives iqlog, `rs/zerolog`,
-`phuslu/log`, and the standard library through the same payloads: the same
-fields, the same message, no timestamp and no caller unless the row says so,
-and `io.Discard` as the destination. The numbers below were measured on
-2026-09-24, on the tree of the commit that added this section, with Go 1.27.1
-on an AMD EPYC 9474F, pinned to one core (`taskset -c 15`, `-cpu 1`), five
-runs each, medians in ns/op. Every cell
-is allocation-free unless it says otherwise.
+The comparative suite in [`bench/`](bench/) logs the same fields and the same
+message through iqlog, `rs/zerolog`, `phuslu/log`, and the standard library,
+with `io.Discard` as the destination. iqlog writes a timestamp or a source only
+where the row says so. A dagger (†) marks a library that writes a timestamp in a
+row that does not ask for one, so compare that cell with iqlog's timestamp row
+as well. The numbers were measured on 2026-12-25, on the tree of the commit that
+updated this table, with Go 1.27.5 on an AMD EPYC 9474F (`-cpu 1`). Each is the
+median, in ns/op, of 40 passes over the suite. Every cell is allocation-free
+unless it says otherwise.
 
 | Benchmark | iqlog | zerolog | phuslu/log | log/slog |
 |---|---|---|---|---|
-| Disabled record | 1.0 | 8.7 | 1.9 | 6.8 |
-| Typed event, three fields | 133 | 154 | 156 | 1216 (2 allocs) |
-| Typed event with UTC timestamp | 162 | 268 | 168 | n/a |
-| Formatted message, three fields | 168 | 300 (1 alloc) | 277 | 783 (1 alloc) |
-| Three fields plus a struct through `Any` | 251 | 734 (3 allocs) | 459 | 1353 |
-| slog handler, disabled | 20 | 20 | 21 | 21 |
-| slog handler, three attributes | 468 | 607 | 471 | 1106 (2 allocs) |
-| slog handler with timestamp | 474 | 608 | 543 | n/a |
-| slog handler, groups | 386 | 644 | 401 | 697 |
-| slog handler with source | 496 | n/a | 648 | 2295 (8 allocs) |
-| slog handler, console format | 469 | n/a | n/a | 1051 |
+| Disabled record | 1.2 | 4.3 | 2.2 | 8.0 |
+| Typed event, three fields | 159 | 182 | 190† | 1434† (2 allocs) |
+| Typed event with UTC timestamp | 197 | 523 | 196 | n/a |
+| Formatted message, three fields | 209 | 388 (1 alloc) | 329† | 1752† (3 allocs) |
+| Three fields plus a struct through `Any` | 302 | 900 (3 allocs) | 602† | 2117† (2 allocs) |
+| slog handler, disabled | 22 | 22 | 22 | 24 |
+| slog handler, three attributes | 582 | 728† | 597† | 1427† (2 allocs) |
+| slog handler with timestamp | 585 | 990 | 718 | n/a |
+| slog handler, groups | 467 | 818† | 466† | 896† |
+| slog handler with source | 622 | n/a | 819† | 2896† (8 allocs) |
+| slog handler, console format | 593 | n/a | n/a | 1376† |
 
-Parallel benchmarks (`RunParallel`, eight cores, `taskset -c 8-15 ... -cpu 8`):
+Parallel benchmarks (`RunParallel`, `-cpu 8`):
 
 | Benchmark | iqlog | zerolog | phuslu/log | log/slog |
 |---|---|---|---|---|
-| Typed event, three fields | 17 | 38 | 30 | n/a |
-| slog handler, three attributes | 59 | 82 | 71 | 325 (2 allocs) |
+| Typed event, three fields | 26 | 42 | 32† | n/a |
+| slog handler, three attributes | 86 | 114† | 98† | 306† (2 allocs) |
 
-Two rows are close: the slog handler with three attributes leads phuslu by
-about 1%, and the disabled slog handler is a three-way tie at the 20 ns floor
-that slog's own record construction sets for every handler. Both were
-confirmed with interleaved runs of prebuilt binaries on the same core, which
-hold their variance to about 1%. The host was shared with an unrelated job
-during these runs (load average about 19 on 16 cores), which mostly widens the
-competitors' allocating paths; pinning keeps the iqlog rows within a few
-percent between runs. The raw output is checked in as
-[`bench/results.txt`](bench/results.txt). Numbers depend on hardware, Go
-version, payload, and writer configuration, so measure in your own
-environment before relying on them:
+Four rows are too close to call: the typed event with a UTC timestamp, the slog
+handler with three attributes and the one with groups, where iqlog and
+phuslu/log are within 3% of each other, and the disabled slog handler, where
+slog's own record construction sets a floor of about 22 ns for every library.
+The host was shared with other jobs during these runs (load average about 60 on
+48 cores), which makes every row slower than it is on an idle machine, so
+compare the columns rather than the absolute numbers.
+
+The medians are checked in as [`bench/results.txt`](bench/results.txt). Numbers
+depend on hardware, Go version, payload, and writer configuration, so measure in
+your own environment before relying on them:
 
 ```bash
 cd bench
-taskset -c 15 go test -run '^$' -bench . -benchmem -count=5 -cpu 1 .
+for pass in $(seq 40); do
+	go test -run '^$' -bench . -benchmem -benchtime 100ms -count 1 -cpu 1 .
+done
 ```
 
 ## Migration And Compatibility
@@ -1088,7 +1137,7 @@ historical helpers remain as adapters:
 
 | Historical API | Preferred API |
 | --- | --- |
-| `NewIQLogger(false)` | `New(Config{Format: FormatConsole})` |
+| `NewIQLogger(false)` | `New(Config{IncludeTime: true})` |
 | `NewIQLogger(true)` | `New(Config{Format: FormatJSON})` |
 | `NewGlobalIQLogger()` | `New(Config{IncludeTime: true, CallerDepth: 1})` |
 | `InfoWith()` | `InfoEvent()` |
@@ -1098,7 +1147,7 @@ historical helpers remain as adapters:
 
 The historical context-first `Log(ctx, level, ...)` signature cannot coexist
 with `Log(level, ...)` because Go has no function overloading. See
-[`MIGRATION.md`](MIGRATION.md) for the complete mapping, including how
+[`MIGRATION.md`](MIGRATION.md) for the rest of the mapping, including how
 `log/slog` calls translate to typed events.
 
 `SetNewLine` is retained as a compatibility no-op. Every record is complete, and

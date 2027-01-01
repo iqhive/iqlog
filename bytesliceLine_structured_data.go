@@ -218,12 +218,15 @@ func (bsl *Event) Any(name string, v any) *Event {
 			// a nil pointer's Error would dereference it; encode the nil
 			break
 		}
-		return bsl.Str(name, value.Error())
+		return bsl.Str(name, errorText(value))
 	case time.Time:
 		return bsl.Time(name, value)
 	case time.Duration:
 		return bsl.Duration(name, value)
 	case json.RawMessage:
+		if value == nil {
+			return bsl.Any(name, nil) // null, as encoding/json writes it
+		}
 		return bsl.RawJSON(name, value)
 	case []byte:
 		return bsl.Bytes(name, value)
@@ -245,16 +248,16 @@ func (bsl *Event) Any(name string, v any) *Event {
 //
 // A struct of primitive fields is encoded by its plan (see any_encode.go),
 // which produces json.Marshal's bytes without its reflective walk or result
-// allocation. Such a struct cannot be self-referential, so in console mode
-// it goes straight to fmt once its floats are known to be finite.
+// allocation. In console mode it goes straight to fmt once its floats are
+// known to be finite.
 //
 // Otherwise encoding/json runs first in both modes, through a pooled encoder
-// that appends into the record. Besides producing the JSON encoding it
-// refuses a self-referential slice or map with an error, whereas fmt's %v
-// would recurse through one until the goroutine stack overflows and the
-// runtime aborts the process. A value it rejects is therefore reported as an
-// error text, the way slog.JSONHandler reports it, and never handed to fmt.
-// This is the reflective slow path; the typed field methods never reach it.
+// that appends into the record. A value it rejects, such as a slice that
+// contains itself, is reported as an error text, the way slog.JSONHandler
+// reports it, and never handed to fmt. encoding/json does not see everything
+// fmt prints: it skips unexported fields, fields tagged "-", and whatever a
+// marshal method leaves out. fmtRecurses covers those. This is the reflective
+// slow path; the typed field methods never reach it.
 func (bsl *Event) appendGenericValue(v any) {
 	if p := structPlanFor(v); p != nil {
 		if bsl.jsonMode {
@@ -262,7 +265,7 @@ func (bsl *Event) appendGenericValue(v any) {
 				bsl.output = out
 				return
 			}
-		} else if p.finite(v) {
+		} else if p.finite(v) && !(p.canRecurse && fmtRecurses(v)) {
 			bsl.output = fmt.Appendf(bsl.output, "%v", v)
 			bsl.output = append(bsl.output, ' ')
 			return
@@ -277,34 +280,38 @@ func (bsl *Event) appendGenericValue(v any) {
 		return
 	}
 	if !bsl.jsonMode {
-		// the encoding was only the cycle guard; the console shows fmt's form
-		bsl.output = fmt.Appendf(encoded[:start], "%v", v)
+		// the encoding was only a guard; the console shows fmt's form
+		bsl.output = encoded[:start]
+		if fmtRecurses(v) {
+			bsl.output = append(bsl.output, recursionText(v)...)
+		} else {
+			bsl.output = fmt.Appendf(bsl.output, "%v", v)
+		}
 		bsl.output = append(bsl.output, ' ')
 		return
 	}
 	// A custom MarshalJSON can return ill-formed UTF-8; encoding/json
 	// does not check it, and passing it through would make the whole
-	// record ill-formed. Fall back to the escaped text form, which
-	// substitutes U+FFFD.
-	if utf8.Valid(encoded[start:]) {
-		bsl.output = encoded
-		return
+	// record ill-formed. The bytes sit inside JSON strings, so each is
+	// replaced where it stands. Formatting the value with fmt instead would
+	// log what its JSON encoding leaves out.
+	if !utf8.Valid(encoded[start:]) {
+		// the conversion turns every ill-formed byte into U+FFFD
+		encoded = append(encoded[:start], string([]rune(string(encoded[start:])))...)
 	}
-	bsl.output = append(encoded[:start], '"')
-	bsl.output = appendJSONEscaped(bsl.output, fmt.Sprintf("%v", v))
-	bsl.output = append(bsl.output, '"')
+	bsl.output = encoded
 }
 
 // appendUnencodable writes the value slot for a value encoding/json refused.
 func (bsl *Event) appendUnencodable(err error) {
 	if bsl.jsonMode {
 		bsl.output = append(bsl.output, '"', '!', 'E', 'R', 'R', 'O', 'R', ':')
-		bsl.output = appendJSONEscaped(bsl.output, err.Error())
+		bsl.output = appendJSONEscaped(bsl.output, errorText(err))
 		bsl.output = append(bsl.output, '"')
 		return
 	}
 	bsl.output = append(bsl.output, "!ERROR:"...)
-	bsl.output = append(bsl.output, err.Error()...)
+	bsl.output = append(bsl.output, errorText(err)...)
 	bsl.output = append(bsl.output, ' ')
 }
 
@@ -336,8 +343,38 @@ func (e *Event) Err(err error) *Event {
 	if e == nil || err == nil || isNilPointer(err) {
 		return e
 	}
-	return e.Str("error", err.Error())
+	return e.Str("error", errorText(err))
 }
+
+// errorText returns err.Error(). A non-nil error can still hold a nil its
+// method dereferences, so a panic there becomes text, as it does in log/slog.
+// Err is on the typed path, so recover is called only when there is a panic.
+func errorText(err error) (text string) {
+	returned := false
+	defer func() {
+		if !returned {
+			text = panicText(recover())
+		}
+	}()
+	text = err.Error()
+	returned = true
+	return text
+}
+
+// stringerText is errorText for a fmt.Stringer.
+func stringerText(value fmt.Stringer) (text string) {
+	returned := false
+	defer func() {
+		if !returned {
+			text = panicText(recover())
+		}
+	}()
+	text = value.String()
+	returned = true
+	return text
+}
+
+func panicText(v any) string { return fmt.Sprintf("!PANIC: %v", v) }
 
 // Stringer adds value.String() under name. A nil value, including a typed
 // nil pointer whose String method would dereference it, adds nothing.
@@ -345,7 +382,7 @@ func (e *Event) Stringer(name string, value fmt.Stringer) *Event {
 	if e == nil || value == nil || isNilPointer(value) {
 		return e
 	}
-	return e.Str(name, value.String())
+	return e.Str(name, stringerText(value))
 }
 
 func (e *Event) Time(name string, value time.Time) *Event {
@@ -398,46 +435,47 @@ func (e *Event) RawJSON(name string, value []byte) *Event {
 		return e
 	}
 	name = eventFieldName(name)
-	value = e.checkRawJSON(name, value)
 	if e.jsonMode {
 		e.appendJSONKey(name)
-		e.output = append(e.output, value...)
+		e.appendRawJSON(name, value)
 	} else {
 		e.output = append(e.output, name...)
 		e.output = append(e.output, '=')
-		e.output = append(e.output, value...)
+		e.appendRawJSON(name, value)
 		e.output = append(e.output, ' ')
 	}
 	return e
 }
 
-// checkRawJSON validates a raw JSON value and returns what should be
-// written: the value itself, a compacted copy when it carried newlines, or
-// null when it is unusable. Problems are recorded for BuildError under name.
-func (e *Event) checkRawJSON(name string, value []byte) []byte {
+// appendRawJSON validates a raw JSON value and appends what should be written:
+// the value itself, its compact form when it carried newlines, or null when it
+// is unusable. Problems are recorded for BuildError under name.
+func (e *Event) appendRawJSON(name string, value []byte) {
 	switch {
 	case !json.Valid(value):
 		e.buildErr = fmt.Errorf("iqlog: invalid raw JSON for field %q", name)
-		return []byte("null")
 	case !utf8.Valid(value):
 		// json.Valid does not check UTF-8 inside strings, but JSON text has to
 		// be UTF-8 (RFC 8259 section 8.1). Passing the bytes through would
 		// make the whole record ill-formed.
 		e.buildErr = fmt.Errorf("iqlog: raw JSON for field %q is not valid UTF-8", name)
-		return []byte("null")
 	case bytes.IndexByte(value, '\n') >= 0 || bytes.IndexByte(value, '\r') >= 0:
 		// Valid JSON may carry insignificant newlines between tokens, which
 		// would split the record for a newline-delimited reader. Compacting
 		// is lossless: a raw newline inside a JSON string is not valid JSON,
 		// so json.Valid already rejected that case.
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, value); err != nil {
-			e.buildErr = fmt.Errorf("iqlog: raw JSON for field %q could not be compacted: %w", name, err)
-			return []byte("null")
+		compact := bytes.NewBuffer(e.output)
+		err := json.Compact(compact, value)
+		if err == nil {
+			e.output = compact.Bytes()
+			return
 		}
-		return compact.Bytes()
+		e.buildErr = fmt.Errorf("iqlog: raw JSON for field %q could not be compacted: %w", name, err)
+	default:
+		e.output = append(e.output, value...)
+		return
 	}
-	return value
+	e.output = append(e.output, "null"...)
 }
 
 // BuildError reports a field-construction error such as invalid raw JSON.

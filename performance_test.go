@@ -98,5 +98,7 @@ func TestSyncSteadyStateAllocations(t *testing.T) {
 		l.InfoEvent().Str("rate", "15").Int("low", 16).Msg("message")
 	}
 	runtime.ReadMemStats(&m1)
-	t.Logf("sync %.3f allocs/op", float64(m1.Mallocs-m0.Mallocs)/float64(n))
+	if perOp := float64(m1.Mallocs-m0.Mallocs) / float64(n); perOp > 0.05 {
+		t.Errorf("sync steady state allocates %.3f/op", perOp)
+	}
 }

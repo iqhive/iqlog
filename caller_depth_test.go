@@ -69,7 +69,7 @@ func TestWithBuilderAndInfoAgree(t *testing.T) {
 	logBothWays(logger)
 
 	out := buf.String()
-	if !strings.Contains(out, "logBothWays") {
+	if strings.Count(out, ".logBothWays caller_depth_test.go:") != 2 {
 		t.Errorf("expected both records to be attributed to logBothWays, got: %s", out)
 	}
 }

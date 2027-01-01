@@ -1,7 +1,5 @@
 package iqlog
 
-const invalidTimestampSecond int64 = -1 << 63
-
 // Event is a single-use structured log event obtained from a Logger; the
 // zero value is not usable. It is not safe for concurrent use. Msg, Msgs,
 // Msgf, and Discard consume the event and recycle it, so the handle must not
@@ -33,8 +31,8 @@ type Event struct {
 	//
 	// timePrefix holds `{"time":"` followed by the UTC date-time of
 	// timeSecond, so a record in the same second as the last one copies 28
-	// bytes and formats six microsecond digits. invalidTimestampSecond means
-	// the prefix has never been built.
+	// bytes and formats six microsecond digits. A new Event starts with second
+	// zero and epochTimePrefix.
 	timeSecond int64
 	timePrefix [jsonTimePrefixLen]byte
 }

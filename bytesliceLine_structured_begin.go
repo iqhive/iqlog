@@ -78,10 +78,6 @@ func (l *Logger) newEventContextAt(ctx context.Context, level Level, origin *eve
 		e.captureCaller = 0
 		if origin.function != "" {
 			e.captureCaller = 1
-			// explicit text overwrites whatever PC resolution was remembered
-			e.callerData.pc = 0
-			e.callerData.callerFuncLen = uint(copy(e.callerData.callerFunc[:], origin.function))
-			e.callerData.callerFileLen = uint(copy(e.callerData.callerFile[:], origin.file))
 		} else if origin.pc != 0 && cfg.callerDepth > 0 {
 			e.captureCaller = 1
 			captureCallerPC(origin.pc, cfg.callerDepth, cfg.callerPathMode, &e.callerData)
@@ -121,9 +117,9 @@ func (l *Logger) newEventContextAt(ctx context.Context, level Level, origin *eve
 		}
 	}
 	if e.jsonMode {
-		e.writeInitialJSON(level)
+		e.writeInitialJSON(level, origin)
 	} else {
-		e.writeInitialConsole(level)
+		e.writeInitialConsole(level, origin)
 	}
 	for _, field := range l.fields {
 		addField(e, field.key, field.value)
@@ -210,7 +206,7 @@ func (e *Event) writeTimestamp(now time.Time) {
 	e.output = appendTimestamp(e.output, now, e.config, e.jsonMode)
 }
 
-func (e *Event) writeInitialJSON(level Level) {
+func (e *Event) writeInitialJSON(level Level, origin *eventOrigin) {
 	if !e.includeTime {
 		// with a timestamp the record was opened by the timestamp itself
 		e.output = append(e.output, '{')
@@ -234,31 +230,37 @@ func (e *Event) writeInitialJSON(level Level) {
 	// Guarded here as well as inside: addCallers is too large to inline, and
 	// the call is dead weight for every record without caller capture.
 	if e.captureCaller != 0 {
-		e.addCallers()
+		e.addCallers(origin)
 	}
 }
 
-func (e *Event) writeInitialConsole(level Level) {
+func (e *Event) writeInitialConsole(level Level, origin *eventOrigin) {
+	if e.color && !e.config.colorForced {
+		e.color = e.logger.writer.active.Load().terminal
+	}
 	if e.color {
 		e.output = append(e.output, ansiColourPrefix(level)...)
 	} else {
 		e.output = append(e.output, levelPrefix(level)...)
 	}
 	if e.captureCaller != 0 {
-		e.addCallers()
+		e.addCallers(origin)
 	}
 	// everything appended from here on is caller-supplied
 	e.prefixLen = len(e.output)
 }
 
-func (e *Event) addCallers() {
-	if e.captureCaller == 0 || e.callerData.callerFuncLen == 0 {
-		return
+// addCallers writes the caller that origin states, or else the captured one.
+func (e *Event) addCallers(origin *eventOrigin) {
+	function := unsafeString(e.callerData.callerFunc[:e.callerData.callerFuncLen])
+	file := unsafeString(e.callerData.callerFile[:e.callerData.callerFileLen])
+	if origin != nil && origin.function != "" {
+		function, file = origin.function, origin.file
 	}
 	// CallerPathFile reports the file alone, so an explicit caller from
 	// EventAt that has no file has nothing to show in that form.
 	fileOnly := e.config.callerPathMode == CallerPathFile
-	if fileOnly && e.callerData.callerFileLen == 0 {
+	if e.captureCaller == 0 || function == "" || fileOnly && file == "" {
 		return
 	}
 	if e.jsonMode {
@@ -266,10 +268,10 @@ func (e *Event) addCallers() {
 			e.output = append(e.output, `,"file":"`...)
 		} else {
 			e.output = append(e.output, `,"func":"`...)
-			e.output = appendJSONEscaped(e.output, unsafeString(e.callerData.callerFunc[:e.callerData.callerFuncLen]))
+			e.output = appendJSONEscaped(e.output, function)
 			e.output = append(e.output, `","file":"`...)
 		}
-		e.output = appendJSONEscaped(e.output, unsafeString(e.callerData.callerFile[:e.callerData.callerFileLen]))
+		e.output = appendJSONEscaped(e.output, file)
 		e.output = append(e.output, '"')
 		return
 	}
@@ -280,10 +282,10 @@ func (e *Event) addCallers() {
 	}
 	start := len(e.output)
 	if !fileOnly {
-		e.output = append(e.output, e.callerData.callerFunc[:e.callerData.callerFuncLen]...)
+		e.output = append(e.output, function...)
 		e.output = append(e.output, ' ')
 	}
-	e.output = append(e.output, e.callerData.callerFile[:e.callerData.callerFileLen]...)
+	e.output = append(e.output, file...)
 	// EventAt lets the caller supply these, and they land in the envelope,
 	// which the whole-line scan does not cover. The colour sequences above
 	// and below stay outside the escaped range.

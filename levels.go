@@ -63,7 +63,9 @@ func (l *Logger) setLevel(level Level) {
 	l.updateConfig(func(cfg *loggerConfig) { cfg.level = level })
 }
 
-// Enabled reports whether level would be emitted.
+// Enabled reports whether a record at level, one of LevelTrace to LevelFatal,
+// would be emitted. Log and Event record any other value at LevelError, which
+// Enabled does not take into account.
 //
 // The level is tested first: it lives on the logger itself, whereas the
 // closed flag is a further pointer away on the shared writer state. A level
@@ -125,8 +127,13 @@ func ParseLevel(value string) (Level, error) {
 // MarshalText encodes the level as its name. The zero value encodes as
 // "unknown" rather than failing: it is the natural state of a Level field in
 // a configuration struct that has not been set, and returning an error there
-// makes the whole surrounding struct unmarshalable.
+// makes the whole surrounding struct unmarshalable. A level without a name
+// does fail: LevelFatal+1, which turns logging off, would otherwise be written
+// as "unknown" and turn it on again when it is loaded.
 func (l Level) MarshalText() ([]byte, error) {
+	if l < LevelUnknown || l > LevelFatal {
+		return nil, fmt.Errorf("iqlog: level %d has no name", int(l))
+	}
 	return []byte(l.String()), nil
 }
 

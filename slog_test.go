@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/slogtest"
 	"time"
@@ -595,8 +597,8 @@ func TestSlogHandlerWithAttrsIsolation(t *testing.T) {
 	}
 }
 
-// Attributes are pre-encoded in both formats, so a handler built while the
-// logger was in JSON mode keeps working after a switch to console output.
+// A handler built while the logger was in JSON mode keeps working after a
+// switch to console output.
 func TestSlogHandlerPreEncodedSurvivesFormatSwitch(t *testing.T) {
 	buf := &syncBuffer{}
 	l := MustNew(Config{Format: FormatJSON, Writer: buf})
@@ -612,6 +614,87 @@ func TestSlogHandlerPreEncodedSurvivesFormatSwitch(t *testing.T) {
 	slog.New(h).Info("m", "b", 2)
 	if got, want := buf.String(), "INFO g.a=1 g.b=2 m\n"; got != want {
 		t.Fatalf("console after switch:\n got %q\nwant %q", got, want)
+	}
+}
+
+// encodingCounter counts which of its two encodings run.
+type encodingCounter struct{ json, console *atomic.Int32 }
+
+func (c encodingCounter) MarshalJSON() ([]byte, error) { c.json.Add(1); return []byte(`"json"`), nil }
+func (c encodingCounter) Format(s fmt.State, _ rune) {
+	c.console.Add(1)
+	_, _ = io.WriteString(s, "console")
+}
+
+// Attributes given to With are encoded once, and a JSON logger encodes them only
+// as JSON: fmt reads unexported fields, which a program that logs JSON may guard
+// with a lock.
+func TestSlogHandlerEncodesWithAttrsInOneFormat(t *testing.T) {
+	buf := &syncBuffer{}
+	l := MustNew(Config{Format: FormatJSON, Writer: buf})
+	var asJSON, asConsole atomic.Int32
+	log := slog.New(l.SlogHandler()).With("a", 1).WithGroup("g").With("v", encodingCounter{&asJSON, &asConsole}).With("z", 26)
+	for range 3 {
+		log.Info("m", "k", "v")
+	}
+	line := `{"level":"INFO","a":1,"g.v":"json","g.z":26,"g.k":"v","message":"m"}` + "\n"
+	if want := strings.Repeat(line, 3); buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+	if j, c := asJSON.Load(), asConsole.Load(); j != 1 || c != 0 {
+		t.Errorf("a JSON logger encoded the value %d times as JSON and %d times for the console", j, c)
+	}
+
+	// the other format is encoded when a record first needs it, by whichever
+	// of the goroutines that log at that moment
+	l.setFormat(FormatConsole)
+	buf.Reset()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { log.Info("m") })
+	}
+	wg.Wait()
+	if want := strings.Repeat("INFO a=1 g.v=console g.z=26 m\n", 8); buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+	before := asConsole.Load()
+	log.Info("m")
+	if asConsole.Load() != before {
+		t.Error("the console encoding is not kept")
+	}
+}
+
+type slogValuerFunc func() slog.Value
+
+func (f slogValuerFunc) LogValue() slog.Value { return f() }
+
+// A package can call With before main switches the logger to JSON, and may hold
+// the lock that guards the values it passes. The first JSON record must not
+// read them again: it would log their later state, race with whoever changes
+// them, or wait for a lock that its own caller holds.
+func TestSlogWithReadsValuesOnce(t *testing.T) {
+	buf := &syncBuffer{}
+	l := MustNew(Config{Writer: buf})
+	stats, resolved := map[string]int{"requests": 0}, 0
+	conns := slogValuerFunc(func() slog.Value { resolved++; return slog.IntValue(3) })
+	// apart, because a With that encodes its values encodes earlier ones too
+	log := slog.New(l.SlogHandler()).With("id", 1).With("stats", stats)
+	grouped := slog.New(l.SlogHandler()).With(slog.Group("srv", "conns", conns))
+	if err := l.SetConfig(Config{Format: FormatJSON, Writer: buf}); err != nil {
+		t.Fatal(err)
+	}
+
+	stats["requests"] = 7
+	before := resolved
+	log.Info("ready")
+	grouped.Info("ready")
+	want := `{"level":"INFO","id":1,"stats":{"requests":0},"message":"ready"}` + "\n" +
+		`{"level":"INFO","srv.conns":3,"message":"ready"}` + "\n"
+	if got := buf.String(); got != want {
+		t.Errorf("got %s want %s", got, want)
+	}
+	if resolved != before {
+		t.Error("the record called LogValue on a value given to With")
 	}
 }
 

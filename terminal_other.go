@@ -2,7 +2,14 @@
 
 package iqlog
 
-import "golang.org/x/term"
+import (
+	"io"
+
+	"golang.org/x/term"
+)
+
+// enableConsoleColor does nothing: a terminal needs no preparation here.
+func enableConsoleColor(io.Writer) {}
 
 // consoleSupportsColor reports whether fd is a terminal.
 func consoleSupportsColor(fd uintptr) bool {

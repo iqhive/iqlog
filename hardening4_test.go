@@ -85,13 +85,17 @@ func TestFieldNameInjection(t *testing.T) {
 
 // 3. baPool must not retain oversized buffers
 func TestBaPoolBounded(t *testing.T) {
-	l := MustNew(Config{Writer: io.Discard, Level: LevelInfo})
+	if raceEnabled {
+		t.Skip("sync.Pool drops items at random under the race detector")
+	}
+	l := MustNew(Config{Format: FormatJSON, Writer: io.Discard, Level: LevelInfo})
 	big := strings.Repeat("x", 4<<20)
-	l.Infof("%s", big)
-	ba := acquireBytesAppender()
-	t.Logf("pooled bytesAppender capacity: %d (ceiling %d)", cap(ba.Bytes), maxPooledCapacity)
-	if cap(ba.Bytes) > maxPooledCapacity {
-		t.Errorf("baPool still retains %d bytes", cap(ba.Bytes))
+	for range 20 {
+		// a struct is formatted in the pooled scratch buffer
+		l.Info("m", struct{ s string }{big})
+		if n := cap(acquireBytesAppender().Bytes); n > maxPooledCapacity {
+			t.Fatalf("baPool retains %d bytes, the ceiling is %d", n, maxPooledCapacity)
+		}
 	}
 }
 

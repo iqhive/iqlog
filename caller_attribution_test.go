@@ -318,53 +318,121 @@ func TestCaptureCallerPCSkipsInfraFrame(t *testing.T) {
 	}
 }
 
-func TestPackageWrappersAndLegacyHelpers(t *testing.T) {
+// Every wrapper writes its message at its level.
+func TestWrappersWriteTheirRecord(t *testing.T) {
 	old := Default()
 	t.Cleanup(func() { SetDefault(old) })
 	buf := &syncBuffer{}
-	exitCodes := make([]int, 0, 2)
-	l := MustNew(Config{Format: FormatJSON, Writer: buf, Level: LevelTrace, ExitFunc: func(code int) {
-		exitCodes = append(exitCodes, code)
-	}})
+	exits := 0
+	l := MustNew(Config{Format: FormatJSON, Writer: buf, Level: LevelTrace, ExitFunc: func(int) { exits++ }})
 	SetDefault(l)
-
-	cases := []struct {
-		name string
-		call func()
+	for _, tc := range []struct {
+		name, level, message string
+		call                 func()
 	}{
-		{"trace", func() { Trace("trace") }}, {"tracef", func() { Tracef("trace%s", "f") }}, {"traceln", func() { Traceln("trace", "ln") }},
-		{"debug", func() { Debug("debug") }}, {"debugf", func() { Debugf("debug%s", "f") }}, {"debugln", func() { Debugln("debug", "ln") }},
-		{"info", func() { Info("info") }}, {"infof", func() { Infof("info%s", "f") }}, {"infoln", func() { Infoln("info", "ln") }},
-		{"warn", func() { Warn("warn") }}, {"warnf", func() { Warnf("warn%s", "f") }}, {"warnln", func() { Warnln("warn", "ln") }},
-		{"error", func() { Error("error") }}, {"errorf", func() { Errorf("error%s", "f") }}, {"errorln", func() { Errorln("error", "ln") }},
-		{"fatal", func() { Fatal("fatal") }}, {"fatalf", func() { Fatalf("fatal%s", "f") }}, {"fatalln", func() { Fatalln("fatal", "ln") }},
-		{"panic", func() { Panic("panic") }}, {"panicf", func() { Panicf("panic%s", "f") }}, {"panicln", func() { Panicln("panic", "ln") }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			defer func() {
-				if tc.name == "panic" || tc.name == "panicf" || tc.name == "panicln" {
-					if recover() == nil {
-						t.Fatal("panic wrapper did not panic")
-					}
-				}
-			}()
+		{"Trace", "TRACE", "m 1", func() { Trace("m", 1) }},
+		{"Tracef", "TRACE", "m=1", func() { Tracef("m=%d", 1) }},
+		{"Traceln", "TRACE", "m 1", func() { Traceln("m", 1) }},
+		{"Debug", "DEBUG", "m 1", func() { Debug("m", 1) }},
+		{"Debugf", "DEBUG", "m=1", func() { Debugf("m=%d", 1) }},
+		{"Debugln", "DEBUG", "m 1", func() { Debugln("m", 1) }},
+		{"Info", "INFO", "m 1", func() { Info("m", 1) }},
+		{"Infof", "INFO", "m=1", func() { Infof("m=%d", 1) }},
+		{"Infoln", "INFO", "m 1", func() { Infoln("m", 1) }},
+		{"Warn", "WARN", "m 1", func() { Warn("m", 1) }},
+		{"Warnf", "WARN", "m=1", func() { Warnf("m=%d", 1) }},
+		{"Warnln", "WARN", "m 1", func() { Warnln("m", 1) }},
+		{"Warning", "WARN", "m 1", func() { Warning("m", 1) }},
+		{"Warningf", "WARN", "m=1", func() { Warningf("m=%d", 1) }},
+		{"Warningln", "WARN", "m 1", func() { Warningln("m", 1) }},
+		{"Error", "ERROR", "m 1", func() { Error("m", 1) }},
+		{"Errorf", "ERROR", "m=1", func() { Errorf("m=%d", 1) }},
+		{"Errorln", "ERROR", "m 1", func() { Errorln("m", 1) }},
+		{"Fatal", "FATAL", "m 1", func() { Fatal("m", 1) }},
+		{"Fatalf", "FATAL", "m=1", func() { Fatalf("m=%d", 1) }},
+		{"Fatalln", "FATAL", "m 1", func() { Fatalln("m", 1) }},
+		{"Panic", "PANIC", "m 1", func() { Panic("m", 1) }},
+		{"Panicf", "PANIC", "m=1", func() { Panicf("m=%d", 1) }},
+		{"Panicln", "PANIC", "m 1", func() { Panicln("m", 1) }},
+		{"Print", "INFO", "m1", func() { Print("m", 1) }},
+		{"Printf", "INFO", "m=1", func() { Printf("m=%d", 1) }},
+		{"Println", "INFO", "m 1", func() { Println("m", 1) }},
+		{"Log", "WARN", "m 1", func() { Log(LevelWarn, "m", 1) }},
+		{"Logf", "WARN", "m=1", func() { Logf(LevelWarn, "m=%d", 1) }},
+		{"Logln", "WARN", "m 1", func() { Logln(LevelWarn, "m", 1) }},
+		{"WithFields", "INFO", "m", func() { WithFields(map[string]any{"k": 1}).Info("m") }},
+		{"WithError", "INFO", "m", func() { WithError(context.Canceled).Info("m") }},
+		{"Logger.Tracef", "TRACE", "m=1", func() { l.Tracef("m=%d", 1) }},
+		{"Logger.Traceln", "TRACE", "m 1", func() { l.Traceln("m", 1) }},
+		{"Logger.Debugf", "DEBUG", "m=1", func() { l.Debugf("m=%d", 1) }},
+		{"Logger.Debugln", "DEBUG", "m 1", func() { l.Debugln("m", 1) }},
+		{"Logger.Errorf", "ERROR", "m=1", func() { l.Errorf("m=%d", 1) }},
+		{"Logger.Errorln", "ERROR", "m 1", func() { l.Errorln("m", 1) }},
+		{"TraceWith", "TRACE", "m", func() { TraceWith().Msg("m") }},
+		{"DebugWith", "DEBUG", "m", func() { DebugWith().Msg("m") }},
+		{"InfoWith", "INFO", "m", func() { InfoWith().Msg("m") }},
+		{"WarnWith", "WARN", "m", func() { WarnWith().Msg("m") }},
+		{"ErrorWith", "ERROR", "m", func() { ErrorWith().Msg("m") }},
+		{"FatalWith", "FATAL", "m", func() { FatalWith().Msg("m") }},
+		{"PanicWith", "PANIC", "m", func() { PanicWith().Msg("m") }},
+		{"Logger.TraceWith", "TRACE", "m", func() { l.TraceWith().Msg("m") }},
+		{"Logger.DebugWith", "DEBUG", "m", func() { l.DebugWith().Msg("m") }},
+		{"Logger.InfoWith", "INFO", "m", func() { l.InfoWith().Msg("m") }},
+		{"Logger.WarnWith", "WARN", "m", func() { l.WarnWith().Msg("m") }},
+		{"Logger.ErrorWith", "ERROR", "m", func() { l.ErrorWith().Msg("m") }},
+		{"Logger.FatalWith", "FATAL", "m", func() { l.FatalWith().Msg("m") }},
+		{"Logger.PanicWith", "PANIC", "m", func() { l.PanicWith().Msg("m") }},
+	} {
+		buf.Reset()
+		exits = 0
+		panicked := func() (p any) {
+			defer func() { p = recover() }()
 			tc.call()
-		})
+			return nil
+		}()
+		if (panicked != nil) != (tc.level == "PANIC") || (exits == 1) != (tc.level == "FATAL") {
+			t.Errorf("%s: panic %v, %d exits", tc.name, panicked, exits)
+		}
+		if rec := lastJSONMap(t, buf); rec["level"] != tc.level || rec["message"] != tc.message {
+			t.Errorf("%s wrote %q, want level %s and message %q", tc.name, buf.String(), tc.level, tc.message)
+		}
 	}
+}
 
-	Print("print")
-	Printf("printf%s", "f")
-	Println("println", "line")
-	Logln(LevelInfo, "logln", "line")
-	if got := WithError(context.Canceled); got == nil {
-		t.Fatal("package WithError returned nil")
+// Every setting wrapper changes its setting. SetNewLine is a documented no-op.
+func TestWrappersChangeTheirSetting(t *testing.T) {
+	old := Default()
+	t.Cleanup(func() { SetDefault(old) })
+	out := &syncBuffer{}
+	for name, tc := range map[string]struct {
+		call func(*Logger)
+		want func(Config) bool
+	}{
+		"Init":                       {func(*Logger) { Init("app", "", true) }, func(c Config) bool { return c.ApplicationName == "app" && c.Level == LevelDebug }},
+		"SetWriter":                  {func(*Logger) { _ = SetWriter(out) }, func(c Config) bool { return c.Writer == out }},
+		"SetLevel":                   {func(*Logger) { SetLevel(LevelError) }, func(c Config) bool { return c.Level == LevelError }},
+		"SetDebugMode":               {func(*Logger) { SetDebugMode(true) }, func(c Config) bool { return c.Level == LevelDebug }},
+		"SetCallerDepth":             {func(*Logger) { SetCallerDepth(2) }, func(c Config) bool { return c.CallerDepth == 2 }},
+		"SetUseColour":               {func(*Logger) { SetUseColour(true) }, func(c Config) bool { return c.Color }},
+		"SetUseColor":                {func(*Logger) { SetUseColor(true) }, func(c Config) bool { return c.Color }},
+		"SetJSONTimeMode":            {func(*Logger) { SetJSONTimeMode(JSONTimeUTC) }, func(c Config) bool { return c.Format == FormatJSON && c.JSONTimeMode == JSONTimeUTC }},
+		"SetApplicationName":         {func(*Logger) { SetApplicationName("app") }, func(c Config) bool { return c.ApplicationName == "app" }},
+		"Logger.SetAsyncWriter":      {func(l *Logger) { _ = l.SetAsyncWriter(out) }, func(c Config) bool { return c.WriterMode == WriterAsync && c.Writer == out }},
+		"Logger.SetRingbufferWriter": {func(l *Logger) { _ = l.SetRingbufferWriter(out) }, func(c Config) bool { return c.WriterMode == WriterRing && c.Writer == out }},
+	} {
+		l := MustNew(Config{Writer: io.Discard})
+		SetDefault(l)
+		tc.call(l)
+		if got := Default().Config(); !tc.want(got) {
+			t.Errorf("%s had no effect: %+v", name, got)
+		}
+		_ = Default().Close()
 	}
-	if got := WithFields(map[string]any{"field": "value"}).WithError(context.Canceled); got == nil {
-		t.Fatal("WithFields/WithError returned nil")
-	}
-	if len(exitCodes) != 3 {
-		t.Fatalf("fatal exit calls = %d, want 3", len(exitCodes))
+	// Flush reports what the default logger recorded
+	SetDefault(MustNew(Config{Writer: failingWriter{}}))
+	Info("fails")
+	if Flush() == nil {
+		t.Error("Flush did not report the write error of the default logger")
 	}
 }
 
@@ -387,6 +455,12 @@ func TestCallerAttributionFramePredicates(t *testing.T) {
 		{"stdlib log", "log.Printf", "log.go", false, true},
 		{"stdlib slog", "log/slog.Info", "logger.go", false, true},
 		{"stdlib slog method", "log/slog.(*Logger).Info", "logger.go", false, true},
+		{"stdlib slog value method", "log/slog.Value.Resolve", "value.go", false, true},
+		{"stdlib log closure", "log.Println.func1", "log.go", false, true},
+		{"runtime closure", "runtime.main.func1", "proc.go", false, true},
+		{"runtime generic", "runtime.callCleanup[...]", "mcleanup.go", false, true},
+		{"package below runtime", "runtime/debug.Stack", "stack.go", false, false},
+		{"package below slog", "log/slog/internal/buffer.New", "buffer.go", false, false},
 		{"user module starting log", "log.example.com/x.Fn", "log.go", false, false},
 		{"user module starting runtime", "runtime.example/x.Fn", "runtime.go", false, false},
 		{"user package named log", "github.com/acme/log.Foo", "log.go", false, false},
@@ -481,7 +555,7 @@ func TestCallerPathModesRenderRepositoryFrame(t *testing.T) {
 		for _, jsonMode := range []bool{false, true} {
 			e := &Event{config: &loggerConfig{callerPathMode: tc.mode}, captureCaller: 1, jsonMode: jsonMode}
 			e.callerData.set(callerFuncName(fn, tc.mode), file, line)
-			e.addCallers()
+			e.addCallers(nil)
 			want := tc.console
 			if jsonMode {
 				want = tc.json

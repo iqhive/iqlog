@@ -8,6 +8,7 @@ import (
 )
 
 // NewIQLogger returns a logger using JSON or console output.
+//
 // Deprecated: use New with Config.
 func NewIQLogger(jsonMode bool) *Logger {
 	format := FormatConsole
@@ -22,28 +23,40 @@ func NewIQLogger(jsonMode bool) *Logger {
 }
 
 // NewGlobalIQLogger returns a logger configured like the package default.
+//
 // Deprecated: use New with Config.
 func NewGlobalIQLogger() *Logger { return MustNew(Config{IncludeTime: true, CallerDepth: 1}) }
 
-// Init configures the package default logger.
-// Deprecated: use SetDefault(New(Config{...})).
+// Init configures the package default logger. When syslogHost cannot be
+// dialled, it logs that to standard error and keeps writing there.
+//
+// Deprecated: use SetDefault(MustNew(Config{...})).
 func Init(applicationName, syslogHost string, debugMode bool) {
-	level := LevelInfo
+	cfg := Config{ApplicationName: applicationName, SyslogHost: syslogHost, IncludeTime: true, CallerDepth: 1}
 	if debugMode {
-		level = LevelDebug
+		cfg.Level = LevelDebug
 	}
-	SetDefault(MustNew(Config{ApplicationName: applicationName, SyslogHost: syslogHost, Level: level, IncludeTime: true, CallerDepth: 1}))
+	l, err := New(cfg)
+	if err != nil {
+		cfg.SyslogHost = ""
+		l = MustNew(cfg)
+		l.Errorf("ERROR: Unable to init syslog to (%s): %v", syslogHost, err)
+	}
+	SetDefault(l)
 }
 
 // Warning is an alias for Warn.
+//
 // Deprecated: use Warn.
 func Warning(msg string, args ...any) { Warn(msg, args...) }
 
 // Warningf is an alias for Warnf.
+//
 // Deprecated: use Warnf.
 func Warningf(format string, args ...any) { Warnf(format, args...) }
 
 // Warningln is an alias for Warnln.
+//
 // Deprecated: use Warnln.
 func Warningln(args ...any) { Warnln(args...) }
 
@@ -52,30 +65,37 @@ func (l *Logger) Warningf(format string, args ...any) { l.Warnf(format, args...)
 func (l *Logger) Warningln(args ...any)               { l.Warnln(args...) }
 
 // TraceWith is an alias for TraceEvent.
+//
 // Deprecated: use TraceEvent.
 func TraceWith() *Event { return TraceEvent() }
 
 // DebugWith is an alias for DebugEvent.
+//
 // Deprecated: use DebugEvent.
 func DebugWith() *Event { return DebugEvent() }
 
 // InfoWith is an alias for InfoEvent.
+//
 // Deprecated: use InfoEvent.
 func InfoWith() *Event { return InfoEvent() }
 
 // WarnWith is an alias for WarnEvent.
+//
 // Deprecated: use WarnEvent.
 func WarnWith() *Event { return WarnEvent() }
 
 // ErrorWith is an alias for ErrorEvent.
+//
 // Deprecated: use ErrorEvent.
 func ErrorWith() *Event { return ErrorEvent() }
 
 // PanicWith is an alias for PanicEvent.
+//
 // Deprecated: use PanicEvent.
 func PanicWith() *Event { return PanicEvent() }
 
 // FatalWith is an alias for FatalEvent.
+//
 // Deprecated: use FatalEvent.
 func FatalWith() *Event { return FatalEvent() }
 
@@ -136,6 +156,7 @@ func (l *Logger) SetSyslogHost(host string)      { l.setSyslogHostLegacy(host) }
 func SetSyslogHost(host string)                  { Default().SetSyslogHost(host) }
 
 // Flush flushes the package default logger.
+//
 // Deprecated: use Default().Flush().
 func Flush() error { return Default().Flush() }
 

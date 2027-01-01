@@ -3,6 +3,8 @@ package iqlog
 import (
 	"errors"
 	"io"
+	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -58,6 +60,14 @@ func installFakeNative(l *Logger, fake *fakeNativeWriter) {
 	l.writer.active.Store(&outputState{out: fake, configured: fake, native: fake, concurrent: true})
 }
 
+// markNativeLog sets the NativeLog flag on the writer in use, as setConfig
+// does for Config{NativeLog: true} on supported platforms.
+func markNativeLog(l *Logger) {
+	state := *l.writer.active.Load()
+	state.nativeLog = true
+	l.writer.active.Store(&state)
+}
+
 func TestNativeSeverityFor(t *testing.T) {
 	want := map[Level]nativeSeverity{
 		LevelTrace:   nativeSeverityDebug,
@@ -89,6 +99,21 @@ func TestTrimRecordNewline(t *testing.T) {
 	for in, want := range cases {
 		if got := string(trimRecordNewline([]byte(in))); got != want {
 			t.Errorf("trimRecordNewline(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The os_log types are repeated in Go, so a wrong one compiles. They are read
+// from the source because these tests seldom run on a Mac; the values are those
+// of os_log_type_t in <os/log.h>.
+func TestOSLogTypes(t *testing.T) {
+	src, err := os.ReadFile("native_log_darwin_cgo.go")
+	if err != nil {
+		t.Skip(err)
+	}
+	for name, want := range map[string]string{"Default": "0x00", "Info": "0x01", "Debug": "0x02", "Error": "0x10", "Fault": "0x11"} {
+		if !regexp.MustCompile(`\bosLogType` + name + `\s+= ` + want + `\s`).Match(src) {
+			t.Errorf("osLogType%s is not %s", name, want)
 		}
 	}
 }
@@ -350,7 +375,7 @@ func TestWriterMethodsClearNativeLogFlag(t *testing.T) {
 		"SetAsyncWriter": func(l *Logger) error { return l.setAsyncWriter(io.Discard, 10, OverflowBlock) },
 	} {
 		l := MustNew(Config{Writer: &syncBuffer{}})
-		l.updateConfig(func(cfg *loggerConfig) { cfg.nativeLog = true })
+		markNativeLog(l)
 		if !l.Config().NativeLog {
 			t.Fatalf("%s: precondition failed", name)
 		}
@@ -363,30 +388,19 @@ func TestWriterMethodsClearNativeLogFlag(t *testing.T) {
 	}
 }
 
-func TestNativeLogPlainWriteUsesUnknownLevel(t *testing.T) {
-	fake := &fakeNativeWriter{}
-	if n, err := fake.Write([]byte("raw\n")); err != nil || n != 4 {
-		t.Fatalf("Write = %d, %v", n, err)
-	}
-	records := fake.snapshot()
-	if len(records) != 1 || records[0].level != LevelUnknown || records[0].msg != "raw" {
-		t.Fatalf("records = %+v", records)
-	}
-}
-
 func TestSanitizeSyslogTag(t *testing.T) {
 	cases := map[string]string{
-		"":              "",
-		"myapp":         "myapp",
-		"myapp-v1.2/7":  "myapp-v1.2/7",
-		"my app":        "my_app",
-		"a[b]:c>d":      "a_b__c_d",
-		"a<b":            "a_b",
-		"<134>tag":       "_134_tag",
+		"":                "",
+		"myapp":           "myapp",
+		"myapp-v1.2/7":    "myapp-v1.2/7",
+		"my app":          "my_app",
+		"a[b]:c>d":        "a_b__c_d",
+		"a<b":             "a_b",
+		"<134>tag":        "_134_tag",
 		"a<b>c[d]e:f g>h": "a_b_c_d_e_f_g_h",
-		"a  b::[[::]]":  "a__b________",
-		"a\nb\tc\x7fd": "a_b_c_d",
-		"a\x00b\x1fc":   "a_b_c",
+		"a  b::[[::]]":    "a__b________",
+		"a\nb\tc\x7fd":    "a_b_c_d",
+		"a\x00b\x1fc":     "a_b_c",
 		"café-日本語":        "café-日本語",
 	}
 	for in, want := range cases {

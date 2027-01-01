@@ -84,12 +84,12 @@ func (r *recordingCloser) Close() error { r.closed++; return nil }
 
 func TestOwnedWriterRefusesWritesAfterRelease(t *testing.T) {
 	rc := &recordingCloser{}
-	w := newOwnedWriter(rc)
+	w := &ownedWriter{Writer: rc, closer: rc}
 	if _, err := w.Write([]byte("before")); err != nil {
 		t.Fatal(err)
 	}
-	w.(*ownedWriter).release()
-	w.(*ownedWriter).release()
+	w.release()
+	w.release()
 	if rc.closed != 1 {
 		t.Fatalf("closed %d times, want once", rc.closed)
 	}
@@ -337,7 +337,7 @@ func TestDetectedColorIsNotForced(t *testing.T) {
 	if l.Config().Color {
 		t.Fatal("Config() reports detected colour as forced")
 	}
-	if !l.config.Load().color {
+	if !startsColored(l) {
 		t.Fatal("terminal writer not coloured")
 	}
 	var buf bytes.Buffer
@@ -362,7 +362,7 @@ func TestDetectedColorIsNotForced(t *testing.T) {
 	if err := l.SetWriter(pty); err != nil {
 		t.Fatal(err)
 	}
-	if !l.config.Load().color {
+	if !startsColored(l) {
 		t.Fatal("SetWriter to a terminal did not detect colour")
 	}
 }
@@ -655,7 +655,7 @@ func TestTrimRepoPathCoversReposModulesAndRootPackages(t *testing.T) {
 	}()
 	mainModulePrefix, mainModuleRootPrefix, mainModuleRootTrim = "example.com/app/", "example.com/app.", len("example.com/")
 	modulePaths = map[string]struct{}{}
-	for _, path := range []string{"example.com/app", "github.com/iqhive/netsplain", "github.com/iqhive/netsplain/tools", "bitbucket.org/iqhive/tool/v2", "go.example.org/lib", "go.example.org/lib/nested", "gopkg.in/yaml.v3", "local"} {
+	for _, path := range []string{"example.com/app", "example.com/app_test", "example.com/app.js", "github.com/iqhive/netsplain", "github.com/iqhive/netsplain/tools", "bitbucket.org/iqhive/tool/v2", "go.example.org/lib", "go.example.org/lib/nested", "gopkg.in/yaml.v3", "local"} {
 		addModulePath(path)
 	}
 	for in, want := range map[string]string{
@@ -668,6 +668,13 @@ func TestTrimRepoPathCoversReposModulesAndRootPackages(t *testing.T) {
 		"main.main":                         "main.main",
 		"example.com/app.RootLog.func1":     "app.RootLog.func1",
 		"example.com/app/internal/x.F[...]": "internal/x.F[...]",
+		// its external root test package, and a sibling whose name goes on
+		// after a dot
+		"example.com/app_test.TestRoot":   "app_test.TestRoot",
+		"example.com/app.js/pkg.Log":      "pkg.Log",
+		"example.com/app.js/pkg.(*T).Log": "pkg.(*T).Log",
+		"example.com/app%2ejs.Log":        "app%2ejs.Log",
+		"example.com/app.min/unknown/x.F": "example.com/app.min/unknown/x.F",
 		// code hosts lose host/owner/repository, whatever the module
 		"github.com/iqhive/netsplain/pkg/client.(*Client).runQoSTestWithRequest": "pkg/client.(*Client).runQoSTestWithRequest",
 		"github.com/iqhive/netsplain.Run":                                        "netsplain.Run",
@@ -680,6 +687,7 @@ func TestTrimRepoPathCoversReposModulesAndRootPackages(t *testing.T) {
 		"github.com/other/repo.js/x.F":                                           "x.F",
 		"github.com/other/repo%2ejs.F":                                           "repo%2ejs.F",
 		"gitlab.com/group/proj/a/b.F":                                            "a/b.F",
+		"gitlab.com/group/team/tool/sub.F":                                       "tool/sub.F",
 		"github.com/owneronly.F":                                                 "github.com/owneronly.F",
 		// other dependency modules lose their module path
 		"go.example.org/lib/http2.(*Framer).Write": "http2.(*Framer).Write",
@@ -720,6 +728,9 @@ func TestTrimRepoPathCoversReposModulesAndRootPackages(t *testing.T) {
 	}
 	// this module's own root package is trimmed to its package name
 	mainModulePrefix, mainModuleRootPrefix, mainModuleRootTrim, modulePaths = savePrefix, saveRoot, saveTrim, saveModules
+	if _, ok := modulePaths[strings.TrimSuffix(mainModulePrefix, "/")+"_test"]; !ok {
+		t.Error("the main module's external root test package is not known")
+	}
 	buf := &syncBuffer{}
 	l := MustNew(Config{Format: FormatJSON, Writer: buf, CallerDepth: 1})
 	l.Info("here")
@@ -772,13 +783,17 @@ func TestAnyCyclicValueDoesNotOverflowTheStack(t *testing.T) {
 
 func TestLevelSettingsAreClampedConsistently(t *testing.T) {
 	l := MustNew(Config{Writer: io.Discard})
-	for _, tc := range []struct {
-		set  Level
-		want Level
-	}{
+	type setting struct{ set, want Level }
+	settings := []setting{
 		{LevelUnknown, LevelInfo}, {Level(-5), LevelTrace}, {LevelWarn, LevelWarn},
-		{LevelFatal + 1, LevelFatal + 1}, {Level(1 << 32), LevelFatal + 1}, {Level(math.MaxInt), LevelFatal + 1}, {Level(1 << 31), LevelFatal + 1},
-	} {
+		{LevelFatal + 1, LevelFatal + 1}, {Level(math.MaxInt), LevelFatal + 1},
+	}
+	if strconv.IntSize == 64 {
+		// cut to 32 bits these are zero and negative
+		one := Level(1)
+		settings = append(settings, setting{one << 32, LevelFatal + 1}, setting{one << 31, LevelFatal + 1})
+	}
+	for _, tc := range settings {
 		l.SetLevel(tc.set)
 		if got := l.Level(); got != tc.want {
 			t.Errorf("SetLevel(%d): Level() = %d, want %d", tc.set, got, tc.want)
@@ -800,7 +815,7 @@ func TestLevelSettingsAreClampedConsistently(t *testing.T) {
 	if buf.Len() != 0 || l.Enabled(LevelFatal) {
 		t.Fatalf("huge level did not suppress: %q enabled=%v", buf.String(), l.Enabled(LevelFatal))
 	}
-	l = MustNew(Config{Writer: &buf, Level: Level(-1 << 40)})
+	l = MustNew(Config{Writer: &buf, Level: Level(math.MinInt)})
 	l.Trace("kept")
 	if !strings.Contains(buf.String(), "kept") || !l.Enabled(LevelTrace) {
 		t.Fatalf("negative level did not enable trace: %q", buf.String())

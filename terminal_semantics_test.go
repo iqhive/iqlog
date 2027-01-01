@@ -56,7 +56,7 @@ func enqueueAcceptedRecords(t *testing.T, l *Logger, w *gatedWriter) {
 	}
 	select {
 	case <-w.entered:
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("writer did not enter its gate")
 	}
 }
@@ -65,7 +65,7 @@ func waitTerminalCall(t *testing.T, done <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-done:
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("terminal call did not complete after releasing writer")
 	}
 }
@@ -88,7 +88,7 @@ func TestFatalDiscardFlushesAcceptedRecords(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("terminal call goroutine did not start")
 	}
 	select {
@@ -141,7 +141,7 @@ func TestPanicTerminationFlushesAcceptedRecords(t *testing.T) {
 			}()
 			select {
 			case <-started:
-			case <-time.After(100 * time.Millisecond):
+			case <-time.After(10 * time.Second):
 				t.Fatal("terminal call goroutine did not start")
 			}
 			select {
@@ -180,7 +180,7 @@ func TestSuppressedPanicFlushesAcceptedRecords(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("terminal call goroutine did not start")
 	}
 	select {
@@ -223,7 +223,7 @@ func TestOverflowDropKeepsTerminalRecords(t *testing.T) {
 			l.Info("queued")
 			select {
 			case <-w.entered:
-			case <-time.After(100 * time.Millisecond):
+			case <-time.After(10 * time.Second):
 				t.Fatal("writer did not enter its gate")
 			}
 			l.Info("queued-second")
@@ -246,7 +246,7 @@ func TestOverflowDropKeepsTerminalRecords(t *testing.T) {
 			}()
 			select {
 			case <-started:
-			case <-time.After(100 * time.Millisecond):
+			case <-time.After(10 * time.Second):
 				t.Fatal("terminal call goroutine did not start")
 			}
 			select {

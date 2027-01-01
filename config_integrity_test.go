@@ -213,7 +213,7 @@ func TestProbeGetWriterRoundTripKeepsAsync(t *testing.T) {
 
 // Level text encoding must round-trip
 func TestLevelTextRoundTrip(t *testing.T) {
-	for _, lv := range []Level{LevelTrace, LevelDebug, LevelInfo, LevelWarn, LevelError, LevelPanic, LevelFatal} {
+	for _, lv := range []Level{LevelUnknown, LevelTrace, LevelDebug, LevelInfo, LevelWarn, LevelError, LevelPanic, LevelFatal} {
 		b, err := lv.MarshalText()
 		if err != nil {
 			t.Errorf("%v: marshal: %v", lv, err)
@@ -226,6 +226,13 @@ func TestLevelTextRoundTrip(t *testing.T) {
 		}
 		if got != lv {
 			t.Errorf("round trip %v -> %q -> %v", lv, b, got)
+		}
+	}
+	// "unknown" loads as the default level, so writing it for a level that
+	// turns logging off would turn it on
+	for _, lv := range []Level{LevelFatal + 1, LevelFatal + 100, -1} {
+		if b, err := lv.MarshalText(); err == nil {
+			t.Errorf("Level(%d) has no name but is written as %q", int(lv), b)
 		}
 	}
 	// JSON round trip through a struct, the usual way configs are loaded

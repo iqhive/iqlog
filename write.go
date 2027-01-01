@@ -14,13 +14,14 @@ type asyncItem struct {
 }
 
 type asyncWriter struct {
-	ch     chan asyncItem
-	out    io.Writer
-	native nativeLogWriter
-	onErr  func(error)
-	policy OverflowPolicy
-	closed atomic.Bool
-	sendMu sync.RWMutex
+	ch  chan asyncItem
+	out io.Writer
+	// leveled is out when out takes a record's level along with it.
+	leveled levelWriter
+	onErr   func(error)
+	policy  OverflowPolicy
+	closed  atomic.Bool
+	sendMu  sync.RWMutex
 	// writeMu is the logger's shared write mutex, not one of our own: a
 	// retiring async writer drains to the same destination the replacement is
 	// already writing to, so both -- and any synchronous write -- have to
@@ -30,22 +31,37 @@ type asyncWriter struct {
 }
 
 func newAsyncWriter(out io.Writer, bufferCount int, policy OverflowPolicy, onErr func(error), writeMu *sync.Mutex) *asyncWriter {
-	// Never queue in front of another queue. A wrapper handed back in through
-	// GetWriter is about to be retired by the caller, and a closed wrapper
-	// writes synchronously under the shared write mutex that this writer's
-	// loop already holds, which deadlocks the loop. Writing to the real
-	// destination also lets retireWriter recognise it as still in use.
-	out = unwrapAsync(out)
-	native, _ := out.(nativeLogWriter)
-	aw := &asyncWriter{ch: make(chan asyncItem, bufferCount), out: out, native: native, onErr: onErr, policy: policy, writeMu: writeMu}
+	// Never queue in front of another queue of the same logger. A wrapper
+	// handed back in through GetWriter is about to be retired by the caller,
+	// and a closed wrapper writes synchronously under the shared write mutex
+	// that this writer's loop already holds, which deadlocks the loop. Writing
+	// to the real destination also lets retireWriter recognise it as still in
+	// use.
+	out = unwrapQueue(out, writeMu)
+	leveled, _ := out.(levelWriter)
+	aw := &asyncWriter{ch: make(chan asyncItem, bufferCount), out: out, leveled: leveled, onErr: onErr, policy: policy, writeMu: writeMu}
 	aw.wg.Add(1)
 	go aw.loop()
 	return aw
 }
 
-// unwrapAsync returns the destination underneath any of this package's own
-// queue wrappers.
-func unwrapAsync(w io.Writer) io.Writer {
+// unwrapQueue returns the destination underneath the queues of the logger that
+// owns writeMu. A queue another logger opened is an ordinary destination: that
+// logger is still writing through it, so going around it would let two
+// goroutines write to the destination underneath at once.
+func unwrapQueue(w io.Writer, writeMu *sync.Mutex) io.Writer {
+	for {
+		aw, ok := w.(*asyncWriter)
+		if !ok || aw.writeMu != writeMu {
+			return w
+		}
+		w = aw.out
+	}
+}
+
+// behindQueues returns the destination underneath every queue, whichever
+// logger opened it.
+func behindQueues(w io.Writer) io.Writer {
 	for {
 		aw, ok := w.(*asyncWriter)
 		if !ok {
@@ -96,23 +112,39 @@ func (aw *asyncWriter) write(buf []byte, level Level) {
 func (aw *asyncWriter) writeSerialized(buf []byte, level Level) (int, error) {
 	aw.writeMu.Lock()
 	defer aw.writeMu.Unlock()
-	if aw.native != nil {
-		return aw.native.writeLevel(level, buf)
+	return aw.writeOut(buf, level)
+}
+
+// writeOut writes to the destination. The caller holds the shared write mutex.
+func (aw *asyncWriter) writeOut(buf []byte, level Level) (int, error) {
+	if aw.leveled != nil {
+		return aw.leveled.writeLevel(level, buf)
 	}
 	return aw.out.Write(buf)
 }
 
 // Write satisfies io.Writer. The logging hot path uses WriteOwned to avoid a copy.
 func (aw *asyncWriter) Write(p []byte) (int, error) {
+	return aw.writeLevel(LevelUnknown, p)
+}
+
+// writeLevel satisfies levelWriter for a queue in front of another logger's
+// queue, which has to know a terminal record in order not to drop it.
+func (aw *asyncWriter) writeLevel(level Level, p []byte) (int, error) {
 	buf := acquireEventBuffer()
 	buf = append(buf, p...)
-	aw.WriteOwned(buf, LevelUnknown)
+	if !aw.WriteOwned(buf, level) {
+		releaseEventBuffer(buf)
+		// the queue is closed, so the write and its error are the caller's
+		return aw.writeSerialized(p, level)
+	}
 	return len(p), nil
 }
 
 // WriteOwned transfers ownership of buf to the writer. The buffer must not be
-// accessed after this call.
-func (aw *asyncWriter) WriteOwned(buf []byte, level Level) {
+// accessed after this call, unless it reports false: the queue is closed, and
+// buf is still the caller's.
+func (aw *asyncWriter) WriteOwned(buf []byte, level Level) bool {
 	// The unlock is deferred because two paths below write to the
 	// caller-supplied destination while this lock is held, and a panic there
 	// would otherwise leave it read-locked forever, wedging Close. Holding it
@@ -121,9 +153,7 @@ func (aw *asyncWriter) WriteOwned(buf []byte, level Level) {
 	aw.sendMu.RLock()
 	defer aw.sendMu.RUnlock()
 	if aw.closed.Load() {
-		aw.write(buf, level)
-		releaseEventBuffer(buf)
-		return
+		return false
 	}
 	item := asyncItem{buf: buf, level: level}
 	switch aw.policy {
@@ -140,7 +170,7 @@ func (aw *asyncWriter) WriteOwned(buf []byte, level Level) {
 				<-done
 				aw.write(buf, level)
 				releaseEventBuffer(buf)
-				return
+				return true
 			}
 			releaseEventBuffer(buf)
 			if aw.onErr != nil {
@@ -162,13 +192,26 @@ func (aw *asyncWriter) WriteOwned(buf []byte, level Level) {
 	default:
 		aw.ch <- item
 	}
+	return true
 }
 
+// Flush waits for the records the queue has accepted, including those it has
+// passed on to another logger's queue.
 func (aw *asyncWriter) Flush() {
+	aw.flushOwn()
+	if next, ok := aw.out.(*asyncWriter); ok {
+		next.Flush()
+	}
+}
+
+func (aw *asyncWriter) flushOwn() {
 	done := make(chan struct{})
 	aw.sendMu.RLock()
 	if aw.closed.Load() {
+		// closed since the caller loaded it as the active writer; what it
+		// accepted may still be draining
 		aw.sendMu.RUnlock()
+		aw.wg.Wait()
 		return
 	}
 	aw.ch <- asyncItem{done: done}
@@ -217,9 +260,11 @@ func (l *Logger) Close() error {
 	// Writes go to io.Discard from here on, but Config() keeps reporting the
 	// caller-owned destination, which Close does not touch, so a logger can be
 	// rebuilt from a closed one's configuration.
-	configured := l.writer.active.Load().configured
-	old := l.writer.active.Swap(&outputState{out: io.Discard, configured: configured, concurrent: true})
-	err := retireWriter(old.out, nil)
+	old := l.writer.active.Load()
+	next := *old
+	next.out, next.native, next.concurrent = io.Discard, nil, true
+	l.writer.active.Store(&next)
+	err := l.writer.retireWriter(old.out, nil)
 	l.writer.mu.Unlock()
 	if err != nil {
 		return err
@@ -227,20 +272,80 @@ func (l *Logger) Close() error {
 	return l.takeWriteError()
 }
 
-// newOutputState builds the output state a writer-replacement method installs.
-// It carries the configured ConcurrentWriter setting forward so SetWriter does
-// not silently re-serialize a writer the caller declared concurrent, and it
-// treats our own async wrapper and io.Discard as concurrent. The configured
-// writer is the destination underneath our own queue wrapper, as it is for a
-// Config-built async logger, so Config().Writer never hands the live wrapper
-// back to a SetConfig that would retire it. It intentionally omits native:
-// replacing the writer stops native logging, and replaceWriter clears the
-// NativeLog flag so the config and active routing never disagree.
-func (l *Logger) newOutputState(w io.Writer) *outputState {
-	_, async := w.(*asyncWriter)
-	return &outputState{
+func (l *Logger) setWriter(w io.Writer) error { return l.replaceWriter(w, WriterSync, "") }
+
+// replaceWriter makes w the logger's output and retires the previous writer
+// when it is one of our wrapper types, so its goroutine exits and queued lines
+// are drained instead of leaking. mode is the writer mode w represents, and
+// syslogHost the address when w is a connection SetSyslogHost dialled; both
+// are recorded so a Config() round trip reproduces them. Callers that built w
+// (a queue or a dialled connection) retire it themselves when this returns an
+// error.
+func (l *Logger) replaceWriter(w io.Writer, mode WriterMode, syslogHost string) error {
+	if nilWriter(w) {
+		return errNilWriter
+	}
+	// before the lock is taken, because it probes the caller's writer
+	next := l.newOutputState(w, mode, syslogHost)
+	l.writer.mu.Lock()
+	if l.writer.closed.Load() {
+		l.writer.mu.Unlock()
+		return ErrClosed
+	}
+	if aw, ok := w.(*asyncWriter); ok && aw.writeMu == &l.writer.writeMu && aw.closed.Load() {
+		// A queue that was saved with GetWriter has been stopped by the writer
+		// that replaced it, so its destination is given a new one like it. Only
+		// under writer.mu is it certain that no other setter is stopping it.
+		w = newAsyncWriter(aw.out, cap(aw.ch), aw.policy, l.queueError, aw.writeMu)
+		next.out = w
+	}
+	old := l.writer.active.Load()
+	next.keepSettings(old)
+	l.writer.active.Store(next)
+	var err error
+	if !sameWriter(old.out, w) {
+		// drained under writer.mu so a concurrent Flush waits for it
+		err = l.writer.retireWriter(old.out, w)
+	}
+	l.writer.mu.Unlock()
+	return err
+}
+
+// newOutputState describes w as the explicit destination a writer-replacement
+// method installs, so a Config() round trip through SetConfig reproduces it
+// instead of resurrecting whatever it replaced. The configured writer is the
+// destination underneath our own queue wrapper, as it is for a Config-built
+// async logger, so Config().Writer never hands the live wrapper back to a
+// SetConfig that would retire it, and the writer mode follows the wrapper so
+// the round trip keeps queueing. native and nativeLog stay unset: replacing
+// the writer stops native logging.
+func (l *Logger) newOutputState(w io.Writer, mode WriterMode, syslogHost string) *outputState {
+	configured := unwrapQueue(w, &l.writer.writeMu)
+	aw, queue := w.(*asyncWriter)
+	next := &outputState{
 		out:        w,
-		configured: unwrapAsync(w),
-		concurrent: async || w == io.Discard || l.config.Load().concurrentWriter,
+		configured: configured,
+		concurrent: queue || w == io.Discard,
+		syslogHost: syslogHost,
+		terminal:   l.colorsTerminal(l.config.Load(), configured),
+	}
+	if queue && aw.writeMu == &l.writer.writeMu {
+		if mode == WriterSync {
+			// SetWriter(GetWriter()) installs the live queue as it is
+			mode = WriterAsync
+		}
+		next.writerMode, next.bufferSize, next.overflowPolicy = mode, cap(aw.ch), aw.policy
+	}
+	return next
+}
+
+// keepSettings carries over the settings a writer-replacement method does not
+// change. ConcurrentWriter is one of them, so SetWriter does not silently
+// serialize a writer the caller declared concurrent.
+func (s *outputState) keepSettings(old *outputState) {
+	s.concurrentWriter = old.concurrentWriter
+	s.concurrent = s.concurrent || old.concurrentWriter
+	if s.writerMode == WriterSync {
+		s.bufferSize, s.overflowPolicy = old.bufferSize, old.overflowPolicy
 	}
 }
