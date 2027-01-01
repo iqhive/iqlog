@@ -3,11 +3,13 @@ package iqlog_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iqhive/iqlog"
 )
@@ -113,5 +115,22 @@ func TestLegacyConfigurationAdapters(t *testing.T) {
 	logger.SetNewLine(false)
 	if iqlog.LevelPrint != iqlog.LevelInfo {
 		t.Fatal("LevelPrint alias changed")
+	}
+}
+
+// The JSON records of v3's NewIQLogger had a time key.
+func TestNewIQLoggerJSONHasTime(t *testing.T) {
+	var buf bytes.Buffer
+	logger := iqlog.NewIQLogger(true)
+	if err := logger.SetWriter(&buf); err != nil {
+		t.Fatal(err)
+	}
+	logger.Info("m")
+	var record struct{ Time time.Time }
+	if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+		t.Fatalf("%v in %q", err, buf.String())
+	}
+	if age := time.Since(record.Time); age < -time.Minute || age > time.Minute {
+		t.Errorf("time is %v off in %q", age, buf.String())
 	}
 }

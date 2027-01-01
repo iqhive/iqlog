@@ -1138,7 +1138,7 @@ historical helpers remain as adapters:
 | Historical API | Preferred API |
 | --- | --- |
 | `NewIQLogger(false)` | `New(Config{IncludeTime: true})` |
-| `NewIQLogger(true)` | `New(Config{Format: FormatJSON})` |
+| `NewIQLogger(true)` | `New(Config{Format: FormatJSON, JSONTimeMode: JSONTimeUTC})` |
 | `NewGlobalIQLogger()` | `New(Config{IncludeTime: true, CallerDepth: 1})` |
 | `InfoWith()` | `InfoEvent()` |
 | `Warning(...)` | `Warn(...)` |

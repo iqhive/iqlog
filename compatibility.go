@@ -7,19 +7,20 @@ import (
 	"strconv"
 )
 
-// NewIQLogger returns a logger using JSON or console output.
+// NewIQLogger returns a logger using JSON or console output, with a timestamp
+// in either.
 //
 // Deprecated: use New with Config.
 func NewIQLogger(jsonMode bool) *Logger {
-	format := FormatConsole
+	format, jsonTime := FormatConsole, JSONTimeDisabled
 	if jsonMode {
-		format = FormatJSON
+		format, jsonTime = FormatJSON, JSONTimeUTC
 	}
 	level := LevelInfo
 	if enabled, _ := strconv.ParseBool(os.Getenv("IQLOG_DEBUG")); enabled {
 		level = LevelDebug
 	}
-	return MustNew(Config{Format: format, IncludeTime: true, Level: level})
+	return MustNew(Config{Format: format, IncludeTime: true, JSONTimeMode: jsonTime, Level: level})
 }
 
 // NewGlobalIQLogger returns a logger configured like the package default.
