@@ -215,6 +215,11 @@ func (bsl *Event) Msgs(msg string, args ...interface{}) {
 	}
 }
 func (bsl *Event) Msgf(format string, args ...interface{}) {
+	if false {
+		// Never runs. It is how go vet learns to check the formats given to
+		// Msgf and to everything that calls it.
+		_ = fmt.Sprintf(format, args...)
+	}
 	if bsl == nil {
 		return
 	}

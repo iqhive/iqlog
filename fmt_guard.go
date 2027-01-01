@@ -41,7 +41,7 @@ func (path fmtPath) recurses(v any) bool {
 	}
 	switch t.Kind() {
 	case reflect.Array, reflect.Map, reflect.Slice:
-		if planKindSupported(t.Elem().Kind()) {
+		if path.endsAt(t) {
 			return false
 		}
 	case reflect.Pointer, reflect.Struct:
@@ -63,6 +63,9 @@ func (path fmtPath) recurses(v any) bool {
 			return false
 		}
 	default:
+		if path.pointers {
+			break // the type alone does not tell
+		}
 		can, ok := recursiveTypes.Load(t)
 		if !ok {
 			can, _ = recursiveTypes.LoadOrStore(t, typeCanRecurse(t))
@@ -72,9 +75,18 @@ func (path fmtPath) recurses(v any) bool {
 		}
 	}
 	if value.Kind() == reflect.Pointer {
-		value = value.Elem()
+		value = pointee(value)
 	}
 	return path.holdsValue(value)
+}
+
+// pointee returns what v points to if fmt shows that, and not the address.
+func pointee(v reflect.Value) reflect.Value {
+	switch v.Type().Elem().Kind() {
+	case reflect.Array, reflect.Map, reflect.Slice, reflect.Struct:
+		return v.Elem()
+	}
+	return reflect.Value{}
 }
 
 // typeCanRecurse reports whether a value of type t can contain itself in a way
@@ -121,9 +133,17 @@ type container struct {
 // passes that one again as soon as the depth exceeds the length of the loop,
 // which is Brent's way to find a cycle.
 type fmtPath struct {
-	depth   int32
-	methods fmtMethods
-	mark    container
+	depth    int32
+	methods  fmtMethods
+	pointers bool // a nested pointer is no use to the verb, and fmt shows what it points to
+	mark     container
+}
+
+// endsAt reports whether an array, map or slice of type t leads nowhere. A map
+// key holds no map or slice, but it can point to one.
+func (path fmtPath) endsAt(t reflect.Type) bool {
+	return planKindSupported(t.Elem().Kind()) &&
+		(!path.pointers || t.Kind() != reflect.Map || planKindSupported(t.Key().Kind()))
 }
 
 // Which methods stop fmt from descending into a value depends on the verb.
@@ -212,6 +232,10 @@ func (path fmtPath) holdsValue(v reflect.Value) bool {
 		}
 		return path.holdsValue(v.Elem())
 	case reflect.Array, reflect.Map, reflect.Slice, reflect.Struct:
+	case reflect.Pointer:
+		if !path.pointers {
+			return false
+		}
 	default:
 		return false
 	}
@@ -219,6 +243,11 @@ func (path fmtPath) holdsValue(v reflect.Value) bool {
 	// fmt cannot call a method on what it reached through an unexported field
 	if v.CanInterface() && path.callsMethod(t) {
 		return false
+	}
+	if t.Kind() == reflect.Pointer {
+		// From here on fmt calls no methods and shows pointers as addresses, so
+		// that it can end at a map or slice which it has come through before.
+		return fmtPath{methods: fmtNoMethods}.holdsValue(pointee(v))
 	}
 	if t.Kind() == reflect.Struct {
 		for i := range v.NumField() {
@@ -228,7 +257,7 @@ func (path fmtPath) holdsValue(v reflect.Value) bool {
 		}
 		return false
 	}
-	if planKindSupported(t.Elem().Kind()) {
+	if path.endsAt(t) {
 		return false
 	}
 	if t.Kind() != reflect.Array {
@@ -239,7 +268,7 @@ func (path fmtPath) holdsValue(v reflect.Value) bool {
 	}
 	if t.Kind() == reflect.Map {
 		for it := v.MapRange(); it.Next(); {
-			if path.holdsValue(it.Value()) {
+			if path.holdsValue(it.Value()) || path.pointers && path.holdsValue(it.Key()) {
 				return true
 			}
 		}

@@ -57,8 +57,8 @@ func formatNumber(s string) (int, string) {
 // precision. Leave all rendering and diagnostics to fmt.
 func guardFormatArgs(format string, args []any) []any {
 	copied := false
-	check := func(i int, methods fmtMethods) {
-		if !(fmtPath{methods: methods}).recurses(args[i]) {
+	check := func(i int, methods fmtMethods, pointers bool) {
+		if !(fmtPath{methods: methods, pointers: pointers}).recurses(args[i]) {
 			return
 		}
 		if !copied {
@@ -147,26 +147,30 @@ func guardFormatArgs(format string, args []any) []any {
 		case 'p':
 			switch reflect.ValueOf(args[i]).Kind() {
 			case reflect.Array, reflect.Struct:
-				check(i, fmtNoMethods) // invalid pointer operand
+				check(i, fmtNoMethods, false) // invalid pointer operand
 			}
 		case 'w':
-			check(i, fmtNoMethods)
+			check(i, fmtNoMethods, false)
 		case 'v':
 			if sharp {
-				check(i, fmtSyntax)
+				check(i, fmtSyntax, false)
 				continue
 			}
 			fallthrough
-		case 's', 'q', 'x', 'X':
-			check(i, fmtText)
+		case 'x', 'X':
+			check(i, fmtText, false)
+		case 's', 'q':
+			check(i, fmtText, true)
+		case 'b', 'd', 'o': // an address is a number, which they can print
+			check(i, fmtFormatterOnly, false)
 		default:
-			check(i, fmtFormatterOnly)
+			check(i, fmtFormatterOnly, true)
 		}
 	}
 	if !indexed {
 		// fmt prints extra arguments with %v.
 		for ; next < len(args); next++ {
-			check(next, fmtText)
+			check(next, fmtText, false)
 		}
 	}
 	return args

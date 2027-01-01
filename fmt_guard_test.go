@@ -28,11 +28,13 @@ type (
 	// loopText prints itself, so fmt does not look inside.
 	loopText   struct{ V any }
 	loopSyntax struct{ V any }
+	loopFormat struct{ V any }
 )
 
 func (loopMasked) MarshalJSON() ([]byte, error) { return []byte(`"masked"`), nil }
 func (loopText) String() string                 { return "text" }
 func (loopSyntax) GoString() string             { return "syntax" }
+func (loopFormat) Format(s fmt.State, _ rune)   { fmt.Fprint(s, "format") }
 
 func loops() (map[string]any, []any, loopTree) {
 	m := map[string]any{"n": 1}
@@ -83,6 +85,93 @@ func TestFormattedCyclesByVerb(t *testing.T) {
 		}
 		if text := string(appendFormatted(nil, tc.format, tc.args)); text != fmt.Sprintf(tc.format, want...) {
 			t.Errorf("%q produced %q", tc.format, text)
+		}
+	}
+}
+
+// Which values fmt would not finish depends on the verb: %d calls no String
+// method, %p does not look inside a map, and %s follows a nested pointer to
+// complain about it. What fmt does finish has to come out as fmt prints it. A
+// verb that the guard misses ends the test process.
+func TestFormattedValueContainingItself(t *testing.T) {
+	defer debug.SetMaxStack(debug.SetMaxStack(32 << 20))
+	verbs := strings.Fields("%v %+v %#v %s %q %x %X %b %d %o %t %c %U %e %w %z %T %p %8.3v %[1]v")
+	const text = " %v %+v %s %q %x %X %8.3v %[1]v " // the verbs that ask for an Error or String method
+	m, s, tree := loops()
+	back := []*errLoop{{nil}}
+	back[0].v = back // a verb that follows the pointer goes on as %v, which does not
+	for name, tc := range map[string]struct {
+		v    any
+		ends string // the verbs that fmt finishes
+	}{
+		"map":                     {m, " %T %p "},
+		"slice":                   {s, " %T %p "},
+		"tree":                    {tree, " %T %p "},
+		"struct":                  {loopHidden{"", m}, " %T "},
+		"pointer to struct":       {&loopHidden{"", m}, " %T %p "},
+		"reflect.Value":           {reflect.ValueOf(m), " %T "},
+		"Stringer":                {loopText{m}, text + "%T "},
+		"pointer to Stringer":     {&loopText{m}, text + "%T %p "},
+		"error":                   {&errLoop{m}, text + "%T %p "},
+		"reflect.Value, Stringer": {reflect.ValueOf(loopText{m}), text + "%T "},
+		"GoStringer":              {loopSyntax{m}, " %#v %T "},
+		"Formatter":               {loopFormat{m}, text + "%#v %b %d %o %t %c %U %e %z %T "},
+		"holds a Stringer":        {[]any{loopText{m}}, text + "%T %p "},
+		"holds an error":          {[]error{&errLoop{m}}, text + "%#v %b %d %o %w %T %p "},
+		"holds a pointer":         {[]*loopHidden{{"", m}}, " %v %+v %#v %x %X %b %d %o %w %T %p %8.3v %[1]v "},
+		"points back":             {back, " " + strings.Join(verbs, " ") + " "},
+		"keyed by a pointer":      {map[*loopHidden]int{{"", m}: 1}, " %v %+v %#v %x %X %b %d %o %w %T %p %8.3v %[1]v "},
+	} {
+		for _, verb := range verbs {
+			arg := tc.v
+			if !strings.Contains(tc.ends, " "+verb+" ") {
+				arg = recursionText(tc.v)
+			}
+			want := fmt.Sprintf("at "+verb, arg)
+			if got := string(appendFormatted(nil, "at "+verb, []any{tc.v})); got != want {
+				t.Errorf("%s with %s: %q, want %q", name, verb, got, want)
+			}
+		}
+	}
+}
+
+type liveValue struct{ m map[string]any }
+
+// liveText prints itself without a look at what changes.
+type liveText struct{ liveValue }
+
+func (*liveText) String() string { return "text" }
+
+// A program may log the address or the type of a value that it is changing, and
+// a value whose method takes the lock. fmt does not look inside any of them,
+// so the guard must not either. The race detector tells if it does.
+func TestFormatLeavesValuesInUseAlone(t *testing.T) {
+	v := &liveText{liveValue{map[string]any{}}}
+	for _, tc := range []struct {
+		format string
+		args   []any
+	}{
+		{"%p", []any{&v.liveValue}},
+		{"%p", []any{v.m}},
+		{"%T", []any{&v.liveValue}},
+		{"%T", []any{v.m}},
+		{"%[1]T at %[1]p", []any{&v.liveValue}},
+		{"%v %8p %v", []any{1.5, &v.liveValue, 1.5}},
+		{"%*d %p", []any{5, 1, &v.liveValue}},
+		{"%[2]v", []any{&v.liveValue, 1.5}},
+		{"%v %+v %s %q %x", []any{v, v, v, v, v}},
+		{"%v %+v %s %q %x", []any{[]any{v}, []any{v}, []any{v}, []any{v}, []any{v}}},
+		{"%v %+v %#v %x %d", []any{[]any{&v.liveValue}, []any{&v.liveValue}, []any{&v.liveValue}, []any{&v.liveValue}, []any{&v.liveValue}}},
+	} {
+		written := make(chan struct{})
+		go func() {
+			v.m["k"] = 1
+			close(written)
+		}()
+		got := string(appendFormatted(nil, tc.format, tc.args))
+		<-written
+		if want := fmt.Sprintf(tc.format, tc.args...); got != want {
+			t.Errorf("%s: %q, want %q", tc.format, got, want)
 		}
 	}
 }
