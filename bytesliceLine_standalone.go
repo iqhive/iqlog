@@ -23,6 +23,7 @@ type Event struct {
 	prefixLen       int
 	includeTime     bool
 	color           bool
+	hasTime         bool // when was supplied or read for destinations, even if zero
 	captureCaller   int
 	disabled        bool
 	exitAfterWrite  bool

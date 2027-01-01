@@ -1081,6 +1081,9 @@ matters, call both explicitly instead of relying only on deferred calls.
 Logged values routinely carry untrusted input, so the encoders defend the record
 envelope by default. No configuration is required.
 
+- **Cyclic values.** If formatting an argument would follow a map or slice
+  back into itself, iqlog substitutes `!ERROR:<type> contains itself` for
+  that argument. This includes formatted messages such as `Infof` and `Msgf`.
 - **JSON.** Field names, field values, and messages are escaped. Bytes that are
   not valid UTF-8 become U+FFFD, matching `encoding/json`, so strict parsers
   accept every record. `RawJSON` validates its argument and substitutes `null`

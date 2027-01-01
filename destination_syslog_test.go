@@ -300,6 +300,57 @@ func TestServerClock(t *testing.T) {
 	}
 }
 
+// An event that had no use for the time can need it when SetConfig adds
+// a server. A panic in the clock must leave SetConfig and Close usable.
+func TestLateServerClockPanic(t *testing.T) {
+	cfg := Config{Writer: io.Discard, Now: func() time.Time { panic("clock") }, Destinations: []Destination{{Writer: io.Discard}}}
+	l := MustNew(cfg)
+	late := l.InfoEvent()
+	cfg.Destinations = []Destination{{Address: anyServer}}
+	if err := l.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if got := recover(); got != "clock" {
+				t.Fatalf("panic = %v, want clock", got)
+			}
+		}()
+		late.Msg("late")
+	}()
+	done := make(chan error, 1)
+	go func() {
+		done <- errors.Join(l.SetConfig(Config{Writer: io.Discard}), l.Close())
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("clock panic left the destinations locked")
+	}
+}
+
+func TestServerClockMayReturnZero(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fakeServer{}
+		reads := 0
+		l := MustNew(Config{Writer: io.Discard, Now: func() time.Time {
+			reads++
+			return time.Time{}
+		}, Destinations: []Destination{{Address: anyServer}}})
+		connect(l, server)
+		l.Info("one")
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if lines := server.all(); reads != 1 || len(lines) != 1 || !strings.HasPrefix(lines[0], "<30>0001-01-01T00:00:00.000Z ") {
+			t.Errorf("clock read %d times, server got %q", reads, lines)
+		}
+	})
+}
+
 // A server must get the same text as a separate logger writes with its format
 // and level, next to every other output.
 func TestServersGetWhatSeparateLoggersWrite(t *testing.T) {

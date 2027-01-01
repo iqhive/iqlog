@@ -18,9 +18,10 @@ import (
 const maxFmtDepth = 10000
 
 var (
-	formatterType = reflect.TypeFor[fmt.Formatter]()
-	stringerType  = reflect.TypeFor[fmt.Stringer]()
-	errorType     = reflect.TypeFor[error]()
+	formatterType  = reflect.TypeFor[fmt.Formatter]()
+	stringerType   = reflect.TypeFor[fmt.Stringer]()
+	goStringerType = reflect.TypeFor[fmt.GoStringer]()
+	errorType      = reflect.TypeFor[error]()
 
 	// recursiveTypes caches typeCanRecurse for the types that reach fmt.
 	recursiveTypes sync.Map // reflect.Type to bool
@@ -30,6 +31,10 @@ var (
 // types the answer follows from the type and is cached; only a value of a type
 // that can contain itself is examined.
 func fmtRecurses(v any) bool {
+	return fmtPath{}.recurses(v)
+}
+
+func (path fmtPath) recurses(v any) bool {
 	t := reflect.TypeOf(v)
 	if t == nil {
 		return false
@@ -43,7 +48,6 @@ func fmtRecurses(v any) bool {
 	default:
 		return false
 	}
-	var path fmtPath
 	value := reflect.ValueOf(v)
 	switch v := v.(type) {
 	case map[string]any, []any:
@@ -51,7 +55,13 @@ func fmtRecurses(v any) bool {
 	case reflect.Value:
 		value = v // fmt prints what it stands for
 	case fmt.Formatter, fmt.Stringer, error:
-		return false // %v calls the method instead of looking inside
+		if path.methods == fmtText || path.callsMethod(t) {
+			return false
+		}
+	case fmt.GoStringer:
+		if path.methods == fmtSyntax {
+			return false
+		}
 	default:
 		can, ok := recursiveTypes.Load(t)
 		if !ok {
@@ -111,8 +121,35 @@ type container struct {
 // passes that one again as soon as the depth exceeds the length of the loop,
 // which is Brent's way to find a cycle.
 type fmtPath struct {
-	depth int
-	mark  container
+	depth   int32
+	methods fmtMethods
+	mark    container
+}
+
+// Which methods stop fmt from descending into a value depends on the verb.
+type fmtMethods uint8
+
+const (
+	fmtText          fmtMethods = iota // %v, %s, %q, %x, %X
+	fmtSyntax                          // %#v
+	fmtFormatterOnly                   // e.g. %d
+	fmtNoMethods                       // fmt's bad-verb diagnostics
+)
+
+func (path fmtPath) callsMethod(t reflect.Type) bool {
+	if path.methods == fmtNoMethods {
+		return false
+	}
+	if t.Implements(formatterType) {
+		return true
+	}
+	switch path.methods {
+	case fmtText:
+		return t.Implements(stringerType) || t.Implements(errorType)
+	case fmtSyntax:
+		return t.Implements(goStringerType)
+	}
+	return false
 }
 
 // enter returns the path inside c. It reports false when c is enclosed by
@@ -180,7 +217,7 @@ func (path fmtPath) holdsValue(v reflect.Value) bool {
 	}
 	t := v.Type()
 	// fmt cannot call a method on what it reached through an unexported field
-	if v.CanInterface() && (t.Implements(formatterType) || t.Implements(stringerType) || t.Implements(errorType)) {
+	if v.CanInterface() && path.callsMethod(t) {
 		return false
 	}
 	if t.Kind() == reflect.Struct {

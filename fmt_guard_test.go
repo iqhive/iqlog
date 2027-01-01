@@ -26,11 +26,13 @@ type (
 	// loopTree needs no interface to contain itself.
 	loopTree []loopTree
 	// loopText prints itself, so fmt does not look inside.
-	loopText struct{ V any }
+	loopText   struct{ V any }
+	loopSyntax struct{ V any }
 )
 
 func (loopMasked) MarshalJSON() ([]byte, error) { return []byte(`"masked"`), nil }
 func (loopText) String() string                 { return "text" }
+func (loopSyntax) GoString() string             { return "syntax" }
 
 func loops() (map[string]any, []any, loopTree) {
 	m := map[string]any{"n": 1}
@@ -40,6 +42,49 @@ func loops() (map[string]any, []any, loopTree) {
 	tree := loopTree{nil}
 	tree[0] = tree
 	return m, s, tree
+}
+
+// A value can be safe for one verb and recursive for another. Check the
+// operands before calling fmt so a missed cycle here fails without a crash.
+func TestFormattedCyclesByVerb(t *testing.T) {
+	m, s, _ := loops()
+	for _, tc := range []struct {
+		format  string
+		args    []any
+		replace int // index of the recursive operand, or -1
+	}{
+		{"%T %p %p", []any{m, m, s}, -1},
+		{"%[2]T %[2]p", []any{m, s}, -1},
+		{"%% %[3]*.[2]*[1]v", []any{m, 80, 3}, 0},
+		{"%*.*s %v", []any{4, 2, "ok", s}, 3},
+		{"extra", []any{m}, 0},
+		{"%999999999T", []any{m}, 0},
+		{"%.999999999T", []any{m}, 0},
+		{"%v %s %q", []any{loopText{m}, errLoop{s}, []any{loopText{m}}}, -1},
+		{"%#v", []any{loopText{m}}, 0},
+		{"%#v", []any{[]any{loopText{m}}}, 0},
+		{"%#v", []any{loopSyntax{m}}, -1},
+		{"%v", []any{loopSyntax{m}}, 0},
+		{"%d", []any{loopText{m}}, 0},
+		{"%w", []any{errLoop{m}}, 0},
+		{"%p", []any{loopText{m}}, 0},
+	} {
+		want := append([]any(nil), tc.args...)
+		if tc.replace >= 0 {
+			want[tc.replace] = recursionText(tc.args[tc.replace])
+		}
+		got := printableFormatArgs(tc.format, tc.args)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%q guarded the wrong arguments", tc.format)
+			continue
+		}
+		if tc.replace >= 0 && reflect.TypeOf(tc.args[tc.replace]).Kind() == reflect.String {
+			t.Errorf("%q changed the caller's arguments", tc.format)
+		}
+		if text := string(appendFormatted(nil, tc.format, tc.args)); text != fmt.Sprintf(tc.format, want...) {
+			t.Errorf("%q produced %q", tc.format, text)
+		}
+	}
 }
 
 // Logging a value that contains itself costs the record that value, not the
@@ -55,6 +100,8 @@ func TestValueContainingItselfIsLogged(t *testing.T) {
 		"slog":       func(l *Logger, v any) { slog.New(l.SlogHandler()).Info("alive", "v", v) },
 		"slog With":  func(l *Logger, v any) { slog.New(l.SlogHandler()).With("v", v).Info("alive") },
 		"Info":       func(l *Logger, v any) { l.Info("alive", v) },
+		"Infof":      func(l *Logger, v any) { l.Infof("alive %v", v) },
+		"Msgf":       func(l *Logger, v any) { l.InfoEvent().Msgf("alive %d: %+[2]v", 1, v) },
 		"Msgs":       func(l *Logger, v any) { l.InfoEvent().Msgs("alive", v) },
 		"Infoln":     func(l *Logger, v any) { l.Infoln("alive", v) },
 		"Print":      func(l *Logger, v any) { l.Print("alive", v) },
@@ -63,6 +110,14 @@ func TestValueContainingItselfIsLogged(t *testing.T) {
 		"PanicEvent": func(l *Logger, v any) {
 			defer func() { _ = recover() }()
 			l.PanicEvent().Msgs("alive", v)
+		},
+		"Panicf": func(l *Logger, v any) {
+			defer func() {
+				if got, want := recover(), "alive "+recursionText(v); got != want {
+					t.Errorf("panic = %v, want %q", got, want)
+				}
+			}()
+			l.Panicf("alive %v", v)
 		},
 	}
 	for name, call := range calls {

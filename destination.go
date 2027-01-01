@@ -440,6 +440,7 @@ func (e *Event) openForDestinations(origin *eventOrigin) {
 	formats := wanted & bothFormats
 	shared := e.sharedOrigin(origin, wanted)
 	e.when = shared.when
+	e.hasTime = shared.explicitTime || wanted&forServer != 0
 	e.jsonMode = formats == 1<<FormatJSON
 	// a logger that writes JSON itself needs colour only for a destination
 	e.color = cfg.color && (e.set.color || cfg.format == FormatConsole && (cfg.colorForced || e.logger.writer.active.Load().terminal))
@@ -605,6 +606,17 @@ func (bsl *Event) lockDestinations() *destinationSet {
 		if current == set {
 			return nil // the logger is closed
 		}
+		// A newly added server may be the first output to need the time.
+		// Consult the caller's clock outside both locks: it can panic or
+		// reconfigure the logger. The next iteration checks the set again.
+		if !bsl.hasTime && current != nil && current.formats&forServer != 0 {
+			for i := range current.all {
+				if d := &current.all[i]; d.Address != "" && bsl.goesTo(d) {
+					bsl.when, bsl.hasTime = bsl.config.clock(), true
+					break
+				}
+			}
+		}
 		set = current
 	}
 	return nil
@@ -621,12 +633,8 @@ func (bsl *Event) goesTo(d *destination) bool {
 // before the writers, because a line is a copy in any case, and a buffer is gone
 // once the last writer has it.
 func (bsl *Event) addToServers(destinations []destination, texts *[forms][]byte, users *[forms]int) {
-	when := bsl.when
-	if when.IsZero() {
-		when = bsl.config.clock() // no server wanted the time when the record was begun
-	}
 	var buf [len("2006-01-02T15:04:05.000+07:00")]byte
-	stamp := appendSyslogTime(buf[:0], when)
+	stamp := appendSyslogTime(buf[:0], bsl.when)
 	for i := range destinations {
 		d := &destinations[i]
 		sender, ok := d.output.(*syslogSender)

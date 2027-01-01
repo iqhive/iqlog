@@ -2,6 +2,8 @@ package iqlog
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -19,7 +21,155 @@ func appendFormatted(dst []byte, format string, args []any) []byte {
 	// fmt starts over from where the message began. fmt owns every case the
 	// fast path does not: flags, width, precision, argument indexes, the
 	// remaining verbs, methods and reflection, and the %! diagnostic forms.
-	return fmt.Appendf(dst[:start], format, args...)
+	// Only the fallback can follow a map or slice back into itself.
+	return fmt.Appendf(dst[:start], format, printableFormatArgs(format, args)...)
+}
+
+// printableFormatArgs guards only values fmt will inspect. In particular,
+// %T and %p must not walk a map that the caller may be updating. The simple
+// format path never comes here, and scalar arguments need no guard.
+func printableFormatArgs(format string, args []any) []any {
+	for _, arg := range args {
+		switch reflect.ValueOf(arg).Kind() {
+		case reflect.Array, reflect.Map, reflect.Slice, reflect.Struct, reflect.Pointer:
+			return guardFormatArgs(format, args)
+		}
+	}
+	return args
+}
+
+// formatNumber skips a width, precision or index. Like fmt, stop parsing
+// on a digit after a number larger than a million. This matters because
+// fmt can then print the remaining arguments as extras.
+func formatNumber(s string) (int, string) {
+	n := 0
+	for len(s) > 0 && '0' <= s[0] && s[0] <= '9' {
+		if n > 1_000_000 {
+			return -1, ""
+		}
+		n = n*10 + int(s[0]-'0')
+		s = s[1:]
+	}
+	return n, s
+}
+
+// Track the operands of each directive, including indexed width and
+// precision. Leave all rendering and diagnostics to fmt.
+func guardFormatArgs(format string, args []any) []any {
+	copied := false
+	check := func(i int, methods fmtMethods) {
+		if !(fmtPath{methods: methods}).recurses(args[i]) {
+			return
+		}
+		if !copied {
+			args, copied = slices.Clone(args), true
+		}
+		args[i] = recursionText(args[i])
+	}
+	next, indexed := 0, false
+	var badIndex bool
+	// An explicit index can precede either star or the verb.
+	index := func() bool {
+		if !strings.HasPrefix(format, "[") {
+			return false
+		}
+		indexed, format = true, format[1:]
+		number, rest, found := strings.Cut(format, "]")
+		if !found {
+			badIndex = true
+			return false
+		}
+		format = rest
+		n, left := formatNumber(number)
+		if number == "" || left != "" || n < 0 {
+			badIndex = true
+			return false
+		}
+		if n == 0 || n > len(args) {
+			badIndex = true
+		} else {
+			next = n - 1
+		}
+		return true
+	}
+	// Width and precision each consume an argument only with a star.
+	size := func() bool {
+		if strings.HasPrefix(format, "*") {
+			next++
+			format = format[1:]
+			return true
+		}
+		_, format = formatNumber(format)
+		return false
+	}
+	for {
+		pos := strings.IndexByte(format, '%')
+		if pos < 0 {
+			break
+		}
+		format = format[pos+1:]
+		sharp := false
+		for len(format) > 0 && strings.IndexByte("+-0 #", format[0]) >= 0 {
+			sharp = sharp || format[0] == '#'
+			format = format[1:]
+		}
+		badIndex = false
+		afterIndex := index()
+		beforeWidth := len(format)
+		if size() {
+			afterIndex = false
+		} else if afterIndex && len(format) != beforeWidth {
+			badIndex = true
+		}
+		if len(format) > 1 && format[0] == '.' {
+			badIndex = badIndex || afterIndex
+			format = format[1:]
+			afterIndex = index()
+			if size() {
+				afterIndex = false
+			}
+		}
+		if !afterIndex {
+			index()
+		}
+		if format == "" {
+			break
+		}
+		verb := format[0]
+		format = format[1:]
+		if verb == '%' || badIndex || next >= len(args) {
+			continue
+		}
+		i := next
+		next++
+		switch verb {
+		case 'T':
+		case 'p':
+			switch reflect.ValueOf(args[i]).Kind() {
+			case reflect.Array, reflect.Struct:
+				check(i, fmtNoMethods) // invalid pointer operand
+			}
+		case 'w':
+			check(i, fmtNoMethods)
+		case 'v':
+			if sharp {
+				check(i, fmtSyntax)
+				continue
+			}
+			fallthrough
+		case 's', 'q', 'x', 'X':
+			check(i, fmtText)
+		default:
+			check(i, fmtFormatterOnly)
+		}
+	}
+	if !indexed {
+		// fmt prints extra arguments with %v.
+		for ; next < len(args); next++ {
+			check(next, fmtText)
+		}
+	}
+	return args
 }
 
 // appendSimpleFormat is the fast path behind Msgf. It handles the verbs

@@ -236,11 +236,13 @@ func (l *Logger) writeSerialized(state *outputState, line []byte) (int, error) {
 	return state.out.Write(line)
 }
 
-// writePastQueue is writeSerialized for a closed queue: it writes to the
-// destination underneath, under the mutex of the logger that opened the queue.
+// writePastQueue is writeSerialized for a closed queue. As in
+// asyncWriter.writeSerialized, only the last queue takes the write mutex.
 func (l *Logger) writePastQueue(state *outputState, async *asyncWriter, line []byte, level Level) (int, error) {
-	async.writeMu.Lock()
-	defer async.writeMu.Unlock()
+	if _, queued := async.out.(*asyncWriter); !queued {
+		async.writeMu.Lock()
+		defer async.writeMu.Unlock()
+	}
 	if l.writer.active.Load() != state {
 		return 0, errReplaced
 	}

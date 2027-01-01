@@ -222,17 +222,15 @@ func (bsl *Event) Msgf(format string, args ...interface{}) {
 		bsl.Msg(format)
 		return
 	}
-	panicMessage := ""
 	if bsl.panicAfterWrite {
-		panicMessage = fmt.Sprintf(format, args...)
-	}
-	if bsl.terminateDisabled(panicMessage) {
+		// Format once so the panic and the record carry the same text,
+		// including the diagnostic for a value that contains itself.
+		bsl.Msg(fmt.Sprintf(format, printableFormatArgs(format, args)...))
 		return
 	}
-	if bsl.consumed {
+	if bsl.terminateDisabled("") || bsl.consumed {
 		return
 	}
-	bsl.panicMessage = panicMessage
 	if bsl.jsonMode {
 		bsl.writeFinalJSONF(format, args...)
 	} else {

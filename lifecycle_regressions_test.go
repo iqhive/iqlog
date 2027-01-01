@@ -437,6 +437,48 @@ func TestQueueSharedByTwoLoggers(t *testing.T) {
 	}
 }
 
+// Forwarding through another logger's queue can lead back to an older
+// queue of the same logger. Once the inner queues are closed, the whole
+// chain writes synchronously on the outer worker.
+func TestSharedQueueLeadingBackToItsOwner(t *testing.T) {
+	sink := &syncBuffer{}
+	first := MustNew(Config{Writer: sink, WriterMode: WriterAsync})
+	second := MustNew(Config{Writer: first.GetWriter(), WriterMode: WriterAsync})
+	if err := first.SetConfig(Config{Writer: second.GetWriter(), WriterMode: WriterAsync}); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	third := MustNew(Config{Writer: first.GetWriter()})
+	done := make(chan error, 1)
+	go func() {
+		first.Info("from worker")
+		if err := first.Flush(); err != nil {
+			done <- err
+			return
+		}
+		if err := first.Close(); err != nil {
+			done <- err
+			return
+		}
+		// With the outer queue closed as well, this takes writePastQueue.
+		third.Info("from caller")
+		done <- third.Close()
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("writing through the old queue deadlocked")
+	}
+	if got := sink.String(); got != "INFO from worker\nINFO from caller\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 // Flush waits for a record that has moved on to another logger's queue.
 func TestFlushReachesQueueUnderneath(t *testing.T) {
 	g := newGatedWriter()

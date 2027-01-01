@@ -33,12 +33,8 @@ type asyncWriter struct {
 }
 
 func newAsyncWriter(out io.Writer, bufferCount int, policy OverflowPolicy, onErr func(error), writeMu *sync.Mutex) *asyncWriter {
-	// Never queue in front of another queue of the same logger. A wrapper
-	// handed back in through GetWriter is about to be retired by the caller,
-	// and a closed wrapper writes synchronously under the shared write mutex
-	// that this writer's loop already holds, which deadlocks the loop. Writing
-	// to the real destination also lets retireWriter recognise it as still in
-	// use.
+	// A queue handed back to its owner through GetWriter is about to be
+	// retired. Reuse its destination so retireWriter knows it is still in use.
 	out = unwrapQueue(out, writeMu)
 	leveled, _ := out.(levelWriter)
 	aw := &asyncWriter{ch: make(chan asyncItem, bufferCount), out: out, leveled: leveled, onErr: onErr, policy: policy, writeMu: writeMu}
@@ -111,15 +107,19 @@ func (aw *asyncWriter) write(buf []byte, level Level) {
 	}
 }
 
-// writeSerialized writes through the shared write mutex. The unlock is
-// deferred because the destination is caller-supplied and may panic.
+// Only the queue in front of the destination takes its owner's write mutex.
+// A downstream queue serializes its own writes, even after it closes. Holding
+// the outer lock while forwarding could take that same lock again through a
+// previous queue of this logger, or deadlock two loggers in opposite order.
 func (aw *asyncWriter) writeSerialized(buf []byte, level Level) (int, error) {
-	aw.writeMu.Lock()
-	defer aw.writeMu.Unlock()
+	if _, queued := aw.out.(*asyncWriter); !queued {
+		aw.writeMu.Lock()
+		defer aw.writeMu.Unlock()
+	}
 	return aw.writeOut(buf, level)
 }
 
-// writeOut writes to the destination. The caller holds the shared write mutex.
+// writeOut writes to another queue or, under the shared mutex, to the destination.
 func (aw *asyncWriter) writeOut(buf []byte, level Level) (int, error) {
 	if aw.leveled != nil {
 		return aw.leveled.writeLevel(level, buf)
