@@ -9,7 +9,8 @@ import (
 // appendFormatted appends the text fmt.Sprintf(format, args...) would
 // produce, directly into dst. The plain verbs almost every log line uses are
 // rendered without fmt; everything else is handed to fmt.Appendf, which
-// still writes straight into dst rather than through a scratch buffer.
+// still writes straight into dst rather than through a scratch buffer. An
+// argument fmt would not finish is replaced by a text that says so.
 func appendFormatted(dst []byte, format string, args []any) []byte {
 	start := len(dst)
 	if out, ok := appendSimpleFormat(dst, format, args); ok {
@@ -19,7 +20,7 @@ func appendFormatted(dst []byte, format string, args []any) []byte {
 	// fmt starts over from where the message began. fmt owns every case the
 	// fast path does not: flags, width, precision, argument indexes, the
 	// remaining verbs, methods and reflection, and the %! diagnostic forms.
-	return fmt.Appendf(dst[:start], format, args...)
+	return fmt.Appendf(dst[:start], format, printableFormatArgs(format, args)...)
 }
 
 // appendSimpleFormat is the fast path behind Msgf. It handles the verbs

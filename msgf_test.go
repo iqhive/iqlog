@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -152,5 +155,27 @@ func TestEscapeJSONTailDoesNotAllocate(t *testing.T) {
 		}
 	}); got != 0 {
 		t.Fatalf("escapeJSONTail allocated %.2f times", got)
+	}
+}
+
+// go vet checks the formats of the programs that use iqlog only as long as it
+// sees Msgf hand its arguments to fmt as they are. If that changes, it stops
+// checking them without a word.
+func TestVetChecksFormats(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go vet")
+	}
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go tool not found")
+	}
+	source, err := os.ReadFile("testdata/formats/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := exec.Command(goTool, "vet", "./testdata/formats").CombinedOutput()
+	mistakes := strings.Count(string(source), `"%d", "text"`)
+	if found := strings.Count(string(out), "wrong type string"); found != mistakes {
+		t.Errorf("go vet found %d of %d wrong formats:\n%s", found, mistakes, out)
 	}
 }

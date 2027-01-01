@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -64,6 +65,14 @@ func TestValueContainingItselfIsLogged(t *testing.T) {
 			defer func() { _ = recover() }()
 			l.PanicEvent().Msgs("alive", v)
 		},
+		"Infof":  func(l *Logger, v any) { l.Infof("alive %v", v) },
+		"Printf": func(l *Logger, v any) { l.Printf("alive %+v", v) },
+		"Logf":   func(l *Logger, v any) { l.Logf(LevelInfo, "alive %s", v) },
+		"Msgf":   func(l *Logger, v any) { l.InfoEvent().Msgf("alive %#v", v) },
+		"Panicf": func(l *Logger, v any) {
+			defer func() { _ = recover() }()
+			l.Panicf("alive %v", v)
+		},
 	}
 	for name, call := range calls {
 		for _, arg := range args {
@@ -81,6 +90,140 @@ func TestValueContainingItselfIsLogged(t *testing.T) {
 					t.Errorf("%s of a %T does not say that the value is left out: %q", name, arg, out)
 				}
 			}
+		}
+	}
+}
+
+type (
+	loopErr      struct{ V any }
+	loopGoString struct{ V any }
+	loopFormat   struct{ V any }
+)
+
+func (*loopErr) Error() string                { return "error" }
+func (loopGoString) GoString() string         { return "go" }
+func (loopFormat) Format(s fmt.State, _ rune) { fmt.Fprint(s, "format") }
+
+// Which values fmt would not finish depends on the verb: %d calls no String
+// method, %p does not look inside a map, and %s follows a nested pointer to
+// complain about it. What fmt does finish has to come out as fmt prints it. A
+// verb that the guard misses ends the test process.
+func TestFormattedValueContainingItself(t *testing.T) {
+	defer debug.SetMaxStack(debug.SetMaxStack(32 << 20))
+	verbs := strings.Fields("%v %+v %#v %s %q %x %X %b %d %o %t %c %U %e %w %z %T %p %8.3v %[1]v")
+	const text = " %v %+v %s %q %x %X %8.3v %[1]v " // the verbs that ask for an Error or String method
+	m, s, tree := loops()
+	for name, tc := range map[string]struct {
+		v    any
+		ends string // the verbs that fmt finishes
+	}{
+		"map":                     {m, " %T %p "},
+		"slice":                   {s, " %T %p "},
+		"tree":                    {tree, " %T %p "},
+		"struct":                  {loopHidden{"", m}, " %T "},
+		"pointer to struct":       {&loopHidden{"", m}, " %T %p "},
+		"reflect.Value":           {reflect.ValueOf(m), " %T "},
+		"Stringer":                {loopText{m}, text + "%T "},
+		"pointer to Stringer":     {&loopText{m}, text + "%T %p "},
+		"error":                   {&loopErr{m}, text + "%T %p "},
+		"reflect.Value, Stringer": {reflect.ValueOf(loopText{m}), text + "%T "},
+		"GoStringer":              {loopGoString{m}, " %#v %T "},
+		"Formatter":               {loopFormat{m}, text + "%#v %b %d %o %t %c %U %e %z %T "},
+		"holds a Stringer":        {[]any{loopText{m}}, text + "%T %p "},
+		"holds an error":          {[]error{&loopErr{m}}, text + "%#v %b %d %o %w %T %p "},
+		"holds a pointer":         {[]*loopHidden{{"", m}}, " %v %+v %#v %x %X %b %d %o %w %T %p %8.3v %[1]v "},
+		"keyed by a pointer":      {map[*loopHidden]int{{"", m}: 1}, " %v %+v %#v %x %X %b %d %o %w %T %p %8.3v %[1]v "},
+	} {
+		for _, verb := range verbs {
+			arg := tc.v
+			if !strings.Contains(tc.ends, " "+verb+" ") {
+				arg = recursionText(tc.v)
+			}
+			want := fmt.Sprintf("at "+verb, arg)
+			if got := string(appendFormatted(nil, "at "+verb, []any{tc.v})); got != want {
+				t.Errorf("%s with %s: %q, want %q", name, verb, got, want)
+			}
+		}
+	}
+}
+
+type liveValue struct{ m map[string]any }
+
+// liveText prints itself without a look at what changes.
+type liveText struct{ liveValue }
+
+func (*liveText) String() string { return "text" }
+
+// A program may log the address or the type of a value that it is changing, and
+// a value whose method takes the lock. fmt does not look inside any of them,
+// so the guard must not either. The race detector tells if it does.
+func TestFormatLeavesValuesInUseAlone(t *testing.T) {
+	v := &liveText{liveValue{map[string]any{}}}
+	for _, tc := range []struct {
+		format string
+		args   []any
+	}{
+		{"%p", []any{&v.liveValue}},
+		{"%p", []any{v.m}},
+		{"%T", []any{&v.liveValue}},
+		{"%T", []any{v.m}},
+		{"%[1]T at %[1]p", []any{&v.liveValue}},
+		{"%v %8p %v", []any{1.5, &v.liveValue, 1.5}},
+		{"%*d %p", []any{5, 1, &v.liveValue}},
+		{"%[2]v", []any{&v.liveValue, 1.5}},
+		{"%v %+v %s %q %x", []any{v, v, v, v, v}},
+		{"%v %+v %s %q %x", []any{[]any{v}, []any{v}, []any{v}, []any{v}, []any{v}}},
+		{"%v %+v %#v %x %d", []any{[]any{&v.liveValue}, []any{&v.liveValue}, []any{&v.liveValue}, []any{&v.liveValue}, []any{&v.liveValue}}},
+	} {
+		written := make(chan struct{})
+		go func() {
+			v.m["k"] = 1
+			close(written)
+		}()
+		got := string(appendFormatted(nil, tc.format, tc.args))
+		<-written
+		if want := fmt.Sprintf(tc.format, tc.args...); got != want {
+			t.Errorf("%s: %q, want %q", tc.format, got, want)
+		}
+	}
+}
+
+// verbRecorder notes the verbs that fmt asks it to print itself with.
+type verbRecorder struct {
+	arg  int
+	seen *[]string
+}
+
+func (r *verbRecorder) Format(s fmt.State, verb rune) {
+	*r.seen = append(*r.seen, fmt.Sprintf("%d %c %t", r.arg, verb, s.Flag('#')))
+}
+
+// The guard judges an argument by its verb, so it has to match the two the way
+// fmt does.
+func TestFormatReaderMatchesFmt(t *testing.T) {
+	directives := []string{"text", "%%", "%v", "%+v", "%#v", "% x", "%s", "%5d", "%-5.2f", "%05.f", "%T", "%p", "%w", "%é", "%", "100%",
+		"%*d", "%.*f", "%*.*f", "%[1]v", "%#[2]v", "%[3]s", "%[2]*d", "%[3]*.[2]*[1]f", "%.[2]*d", "%5[2]d", "%[9]v", "%[0]v", "%[x]v", "%[1",
+		"%[1]5d", "%[1].5d", "%.[1]5d", "%[1][2]d", "%[2]#v", "50% 5 ", "%5.", "%**d"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 20000 {
+		format := ""
+		for range rng.IntN(6) {
+			format += directives[rng.IntN(len(directives))]
+		}
+		var want, got []string
+		args := make([]any, rng.IntN(5))
+		for i := range args {
+			args[i] = &verbRecorder{i, &want}
+		}
+		_ = fmt.Sprintf(format, args...)
+		r := formatReader{rest: format, args: len(args)}
+		for arg, verb, sharp := r.next(); arg >= 0; arg, verb, sharp = r.next() {
+			if !strings.ContainsRune("Tpw", verb) { // fmt does not ask the argument
+				got = append(got, fmt.Sprintf("%d %c %t", arg, verb, sharp))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%q with %d arguments: %q, want %q", format, len(args), got, want)
 		}
 	}
 }
