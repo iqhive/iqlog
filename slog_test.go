@@ -698,6 +698,68 @@ func TestSlogWithReadsValuesOnce(t *testing.T) {
 	}
 }
 
+// changingError has another text each time it is asked.
+type changingError struct{ asked *int }
+
+func (e changingError) Error() string { *e.asked++; return strconv.Itoa(*e.asked) }
+
+// A value that changes whenever it is read is read once: the console and JSON
+// get the same one, and it stays the same when the logger changes its format.
+func TestSlogValuesAgreeAcrossFormats(t *testing.T) {
+	read := 0
+	valuer := slogValuerFunc(func() slog.Value { read++; return slog.StringValue(strconv.Itoa(read)) })
+	group := slogValuerFunc(func() slog.Value { return slog.GroupValue(slog.Any("v", valuer)) })
+	failed := changingError{&read}
+	for name, test := range map[string]struct {
+		key  string
+		with func(*slog.Logger) *slog.Logger
+		args []any
+	}{
+		"With LogValuer":          {key: "v", with: func(l *slog.Logger) *slog.Logger { return l.With("v", valuer) }},
+		"With error":              {key: "v", with: func(l *slog.Logger) *slog.Logger { return l.With("v", failed) }},
+		"With LogValuer in group": {key: "g.v", with: func(l *slog.Logger) *slog.Logger { return l.With(slog.Group("g", "v", valuer)) }},
+		"With error in group":     {key: "g.v", with: func(l *slog.Logger) *slog.Logger { return l.With(slog.Group("g", "v", failed)) }},
+		"With LogValuer of group": {key: "g.v", with: func(l *slog.Logger) *slog.Logger { return l.With("g", group) }},
+		"WithGroup":               {key: "g.v", with: func(l *slog.Logger) *slog.Logger { return l.WithGroup("g").With("v", valuer) }},
+		"record LogValuer":        {key: "v", args: []any{"v", valuer}},
+		"record error":            {key: "v", args: []any{"v", failed}},
+		"record error in group":   {key: "g.v", args: []any{slog.Group("g", "v", failed)}},
+	} {
+		want := map[Format]string{
+			FormatConsole: "INFO " + test.key + "=1 m\n",
+			FormatJSON:    `{"level":"INFO","` + test.key + `":"1","message":"m"}` + "\n",
+		}
+		for format, other := range map[Format]Format{FormatConsole: FormatJSON, FormatJSON: FormatConsole} {
+			own, destination := &recorder{}, &recorder{}
+			l := MustNew(Config{Format: format, Writer: own, Destinations: []Destination{{Writer: destination, Format: other}}})
+			log := slog.New(l.SlogHandler())
+			read = 0
+			if test.with != nil {
+				log = test.with(log)
+			}
+			log.Info("m", test.args...)
+			_ = l.Close()
+			if own.text() != want[format] || destination.text() != want[other] || read != 1 {
+				t.Errorf("%s: read %d times, got %q and %q", name, read, own.text(), destination.text())
+			}
+
+			if test.with == nil {
+				continue
+			}
+			buf := &syncBuffer{}
+			l = MustNew(Config{Format: format, Writer: buf})
+			read = 0
+			log = test.with(slog.New(l.SlogHandler()))
+			log.Info("m")
+			l.setFormat(other)
+			log.Info("m")
+			if got := buf.String(); got != want[format]+want[other] || read != 1 {
+				t.Errorf("%s, then another format: read %d times, got %q", name, read, got)
+			}
+		}
+	}
+}
+
 func TestSlogHandlerContextExtractor(t *testing.T) {
 	type ctxKey struct{}
 	buf := &syncBuffer{}

@@ -55,7 +55,7 @@ var _ slog.Handler = (*slogHandler)(nil)
 // WithAttrs reads the values it is given, and records do not read them again.
 // The exception is a JSON logger that is switched to the console, or given a
 // console destination: its first console record does, so a map given to With
-// must not change before that.
+// must not change before that. A LogValuer or an error is never read again.
 //
 // Handle returns nil after a closed logger, and returns the event's build
 // error when an attribute carried invalid raw JSON.
@@ -193,6 +193,9 @@ func (h *slogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	}
 	l := h.logger()
 	cfg := l.config.Load()
+	if slogAttrsCanChange(attrs) {
+		attrs = readSlogAttrs(attrs)
+	}
 	c := *h
 	c.pre = &slogPre{parent: h.pre, prefix: h.prefix, prefixEscape: h.prefixEscape, attrs: attrs}
 	c.pre.encode(cfg.format, l, cfg)
@@ -220,6 +223,33 @@ func slogAttrsCanChange(attrs []slog.Attr) bool {
 		}
 	}
 	return false
+}
+
+// readSlogAttrs returns a copy of attrs with what their LogValuers and errors
+// give now. Each format is encoded on its own, maybe much later, and a second
+// reading could give something else. Other values, such as maps, stay as they
+// are.
+func readSlogAttrs(attrs []slog.Attr) []slog.Attr {
+	read := make([]slog.Attr, len(attrs))
+	for i, a := range attrs {
+		v := a.Value.Resolve()
+		if v.Kind() == slog.KindGroup {
+			v = slog.GroupValue(readSlogAttrs(v.Group())...)
+		}
+		read[i] = slog.Attr{Key: a.Key, Value: readSlogError(v)}
+	}
+	return read
+}
+
+// readSlogError returns the text of an error, and any other value as it is.
+func readSlogError(v slog.Value) slog.Value {
+	if v.Kind() != slog.KindAny {
+		return v
+	}
+	if err, ok := v.Any().(error); ok && !isNilPointer(err) {
+		return slog.StringValue(errorText(err))
+	}
+	return v
 }
 
 // preEncodeSlogAttrs encodes attrs in one format through a scratch event
@@ -346,6 +376,8 @@ func writeSlogAttr(e *Event, prefix string, prefixEscape bool, a slog.Attr) {
 	out := e.output
 	if !e.jsonMode {
 		if e.also != nil {
+			v = readSlogError(v) // both formats get the same text
+			kind = v.Kind()
 			writeSlogAttr(e.also, prefix, prefixEscape, slog.Attr{Key: a.Key, Value: v})
 		}
 		out = append(out, prefix...)
