@@ -40,7 +40,8 @@ Writing records
 Connecting other code and destinations
 
 - [Integrations](#integrations): [log/slog](#logslog),
-  [Native System Logs](#native-system-logs), [Syslog](#syslog)
+  [Native System Logs](#native-system-logs), [Syslog](#syslog),
+  [Several Destinations](#several-destinations)
 - [Writer Modes](#writer-modes)
 - [Flush, Errors, And Shutdown](#flush-errors-and-shutdown)
 
@@ -66,6 +67,8 @@ Guarantees and operations
   pass them where they are needed.
 - **Flexible delivery:** write synchronously, queue records asynchronously, and
   choose whether a full queue blocks, drops, or falls back to a direct write.
+- **Several outputs at once:** send the same records to writers and syslog
+  servers as well, each with its own format, level, and queue.
 - **Production lifecycle:** flush accepted records, observe dropped records and
   writer errors, and close background workers cleanly.
 - **Standard-library interop:** a `log/slog` handler routes libraries, and the
@@ -152,6 +155,7 @@ if err != nil {
 | `DisableColor` | Disable forced and automatic color | `false` |
 | `ApplicationName` | Application metadata, including syslog and native log setup | Empty |
 | `SyslogHost` | Select syslog output | Empty |
+| `Destinations` | Writers and syslog servers that get records as well, each with its own format and level | None |
 | `NativeLog` | Route output to the platform system log (os_log / Event Log) | `false` |
 | `ContextExtractor` | Convert context values to fields | Disabled |
 | `WriterMode` | Sync, async, or ring compatibility mode | `WriterSync` |
@@ -169,20 +173,17 @@ modes, while `Config().Writer` returns the destination behind it. You can pass
 either back to `SetConfig` or `SetWriter`: a logger never queues behind its own
 queue. Do not wrap the queue in a writer of your own, though. After
 `SetWriter(io.MultiWriter(log.GetWriter(), extra))` on an async logger, the next
-record waits forever for a lock it already holds. To add a destination, wrap the
-one behind the queue:
+record waits forever for a lock it already holds. To add an output, add a
+[destination](#several-destinations), which also works next to `SyslogHost` and
+`NativeLog`:
 
 ```go
 cfg := log.Config()
-cfg.Writer = io.MultiWriter(cfg.Writer, extra)
+cfg.Destinations = append(cfg.Destinations, iqlog.Destination{Writer: extra})
 if err := log.SetConfig(cfg); err != nil {
 	return err
 }
 ```
-
-`SyslogHost` and `NativeLog` take precedence over `Writer`, so this adds nothing
-to a logger that uses one of them. To send records to syslog and elsewhere, leave
-`SyslogHost` empty, dial `log/syslog` yourself, and wrap that connection.
 
 Reconfiguration publishes the new writer before the new format snapshot, so a
 lock-free reader can briefly observe the new writer with the old format; that
@@ -335,7 +336,8 @@ even when their record is filtered by the configured level.
 
 Flushing before a panic or exit can block while the asynchronous queue drains.
 Under `OverflowBlock` against a stalled destination, that wait is not bounded by
-a timeout.
+a timeout. For the outputs in [`Destinations`](#several-destinations), it ends
+after 5 seconds at the latest.
 
 Inject an exit function in tests rather than terminating the test process:
 
@@ -623,7 +625,8 @@ log := iqlog.MustNew(iqlog.Config{
 ```
 
 `DisableColor` wins when both fields are true. Redirected output is not colored
-unless `Color` is forced.
+unless `Color` is forced. That is for the logger's own output: a writer in
+[`Destinations`](#several-destinations) is coloured only if it is a terminal.
 
 Console timestamps are opt-in through `IncludeTime`. `TimestampLayout` accepts a
 normal Go time layout or one of these convenience names:
@@ -763,9 +766,9 @@ Behaviour worth knowing:
 - Attributes with an empty key and an empty value are dropped, as
   `slog.JSONHandler` does. An empty key with a value is emitted.
 - `With` reads the values it is given, so every record shows them as they were
-  then. The exception is a JSON logger that is switched to the console: its
-  first console record reads them again, so do not change a map given to `With`
-  before that.
+  then. The exception is a JSON logger that is switched to the console, or gets
+  a console destination: its first console record reads them again, so do not
+  change a map given to `With` before that.
 
 The handler adds no allocations of its own for typed records that carry a
 program counter. Capturing the caller from that counter adds none either,
@@ -820,6 +823,9 @@ RFC 3164-unsafe bytes (space, `[`, `]`, `:`, `<`, `>`) replaced by `_`.
 UDP syslog is unauthenticated plaintext: records cross the network in clear
 text and are spoofable. There is no TLS option.
 
+For syslog over TCP, for more than one server, or on Windows, use
+[`Destinations`](#several-destinations).
+
 ```go
 log := iqlog.MustNew(iqlog.Config{
 	ApplicationName: "myapp",
@@ -836,10 +842,113 @@ replaced or the logger is closed. `NativeLog` takes precedence over
 `SyslogHost` when both are set. On Windows, `SyslogHost` falls back to
 standard error.
 
+### Several Destinations
+
+`Destinations` sends records to more outputs, next to the one that `Writer`,
+`SyslogHost`, or `NativeLog` selects. Each is a writer or a syslog server, and
+has its own format and level:
+
+```go
+log := iqlog.MustNew(iqlog.Config{
+	ApplicationName: "myapp",
+	Writer:          os.Stdout,
+	IncludeTime:     true,
+	JSONTimeMode:    iqlog.JSONTimeUTC,
+	Destinations: []iqlog.Destination{
+		{Writer: file, Format: iqlog.FormatJSON, Level: iqlog.LevelDebug},
+		{Address: "tcp://logs.internal:601", Level: iqlog.LevelWarn},
+	},
+})
+defer file.Close() // The application owns the file.
+defer log.Close()  // The logger owns the connection to the server.
+
+log.Debug("cache is cold")
+log.WarnEvent().Int("free_mb", 512).Msg("disk almost full")
+```
+
+Standard output shows the warning, the file gets both records, and the server
+gets the warning as a syslog line:
+
+```text
+[2027-01-31T09:30:00.123456] WARN free_mb=512 disk almost full
+```
+
+```json
+{"time":"2027-01-30T20:30:00.123401Z","level":"DEBUG","message":"cache is cold"}
+{"time":"2027-01-30T20:30:00.123456Z","level":"WARN","free_mb":512,"message":"disk almost full"}
+```
+
+```text
+<28>2027-01-31T09:30:00.123+13:00 web-1 myapp[42]: WARN free_mb=512 disk almost full
+```
+
+| Field of `Destination` | Purpose | Zero-value behaviour |
+| --- | --- | --- |
+| `Writer` | Any `io.Writer` | Set this or `Address` |
+| `Address` | Syslog server: `tcp://host:port` or `udp://host:port` | Set this or `Writer` |
+| `Format` | Console or JSON encoding | `FormatConsole`, also when the logger writes JSON |
+| `Level` | Minimum level, which can be below the logger's | The logger's level |
+| `BufferSize` | Number of queued records | `1000` for a writer, `10000` for a server |
+| `OverflowPolicy` | What a writer's full queue does: block or drop | `OverflowBlock`, for about a second at most |
+| `Hostname`, `Program`, `Facility` | Header of the lines for a server | The system's name, `ApplicationName`, daemon |
+
+What a record contains is set once in `Config` for all outputs: `IncludeTime`
+and `TimestampLayout` for console records, `JSONTimeMode` for JSON, and
+`CallerDepth` for both. The time and the caller are looked up once per record,
+and the record is encoded once per format.
+
+Each destination has its own queue and goroutine, so one that is slow, fails, or
+hangs does not affect the others until its queue is full. What happens then
+depends on the kind:
+
+- **Writers:** a log call waits for room, for about a second at most, however
+  many queues are full. A destination that has no room by then counts as stuck.
+  Until half of its queue is free again, log calls no longer wait for it, and
+  records that do not fit are dropped and counted. Under `OverflowDrop`, only
+  `Fatal` and `Panic` records wait.
+- **Syslog servers:** a log call never waits. Lines that do not fit are dropped
+  and counted. The queue of a server takes 16 MiB of memory at most.
+
+A server gets one line per record, without colour, and without a console
+timestamp, because the record's time is in the header. Line breaks in a record
+are escaped. A line longer than 64 KiB, or 8 KiB over UDP, is cut and ends in
+`[cut]`.
+
+The logger tries every 5 seconds to connect to a server that is away. On Linux,
+a line sent over TCP stays in the queue until the server's system has confirmed
+it, and is sent again after a lost connection, so it can arrive twice. Lines
+that the server had received but not read when it stopped are lost, because
+syslog has no answer for them. Other systems only know that they have sent a
+line. Problems with a server are written to the logger's own output as warnings,
+at most once a minute.
+
+`Flush` waits up to 5 seconds for the writers, and not for servers. `Close` and
+`Fatal` wait up to 5 seconds for all destinations together. `Panic` does not wait
+for a server, because the program may recover. Errors from `Flush` and `Close`
+say which destination they are about, such as `Destinations[1]` for the second
+one, and `DestinationStats` has the counts:
+
+```go
+for i, d := range log.DestinationStats() {
+	fmt.Println(i, d.Address, d.Connected, d.Waiting, d.Sent, d.Dropped)
+}
+```
+
+`SetConfig` replaces the destinations. Those with the same settings keep their
+queue and connection, and it waits up to 5 seconds for what the others have
+queued. A writer that is used twice, by two destinations or by a destination and
+the logger itself, has to be safe for concurrent use, as an `*os.File` is. So
+does one that `SetConfig` moves from one of these uses to the other.
+
+As with `SyslogHost`, what goes to a server is unauthenticated plaintext. Use it
+in a trusted network only.
+
 ## Writer Modes
 
-The default `WriterSync` mode formats and writes on the calling goroutine. It is
-the simplest choice and preserves immediate writer errors.
+The writer mode is for the logger's own output, because the outputs in
+[`Destinations`](#several-destinations) always have a queue. The default
+`WriterSync` mode formats and writes on the calling goroutine. It is the simplest
+choice and preserves immediate writer errors.
 
 For slower destinations, queue complete records with `WriterAsync`:
 
@@ -931,8 +1040,10 @@ Accuracy constraints:
 
 ## Flush, Errors, And Shutdown
 
-`Flush` waits until all accepted queued records have been processed. It returns
-writer and overflow errors accumulated since the previous flush:
+`Flush` waits until all accepted queued records have been processed. For the
+writers in [`Destinations`](#several-destinations) it waits up to 5 seconds, and
+for syslog servers not at all. It returns writer and overflow errors accumulated
+since the previous flush:
 
 ```go
 if err := log.Flush(); err != nil {
@@ -986,7 +1097,8 @@ envelope by default. No configuration is required.
   Windows Event Log, where they would otherwise truncate or reject it. Control
   characters and the RFC 3164-unsafe bytes (space, `[`, `]`, `:`, `<`, `>`) in
   `ApplicationName` are replaced with `_` before it is used as the syslog
-  tag, which is written into the record header ahead of the message.
+  tag, which is written into the record header ahead of the message. The same
+  goes for the `Hostname` and `Program` of a [destination](#several-destinations).
 - **One record, one line.** `RawJSON` compacts its argument, because valid JSON
   may carry newlines between tokens that would split the record for a
   newline-delimited reader. A raw newline inside a JSON string is not valid
@@ -1033,20 +1145,22 @@ write releases the shared lock on its way out, so the panic reaches the call
 site that chose to log and later records still go through. A background write
 has no call site to propagate to, so the async writer reports the panic as a
 write error through `LastWriteError` and keeps running rather than taking the
-host process down. Only the async loop recovers the panic; synchronous writes,
-including the terminal-record fallback, propagate it to the caller.
+host process down. The goroutines behind [`Destinations`](#several-destinations)
+do the same. Synchronous writes, including the terminal-record fallback,
+propagate the panic to the caller.
 
 ## Writer Ownership
 
 The logger closes only the writers it opened itself. A syslog connection dialled
-from `SyslogHost` is closed when it is replaced or when the logger is closed, and
-an async or ring writer is drained and stopped. A writer supplied through
-`Config.Writer` or `SetWriter` belongs to the caller and is never closed, so
-handing the logger `os.Stderr` or a shared file stays safe. The same holds for a
-queue or connection taken from another logger with `GetWriter` or
-`Config().Writer`: only the logger that opened it closes it. While such a queue
-is open, that logger also reports the write errors and dropped records of the
-others that use it.
+from `SyslogHost` is closed when it is replaced or when the logger is closed,
+and an async or ring writer is drained and stopped. So are the queues and
+connections of [`Destinations`](#several-destinations). A writer supplied
+through `Config.Writer`, `Destination.Writer`, or `SetWriter` belongs to the
+caller and is never closed, so handing the logger `os.Stderr` or a shared file
+stays safe. The same holds for a queue or connection taken from another logger
+with `GetWriter` or `Config().Writer`: only the logger that opened it closes it.
+While such a queue is open, that logger also reports the write errors and
+dropped records of the others that use it.
 
 ## Performance Guidance
 
@@ -1058,9 +1172,11 @@ For predictable hot-path performance:
 3. Guard expensive field construction with `Enabled`.
 4. Use async output only when moving destination latency off the caller is worth
    the queue and lifecycle complexity.
-5. Route only code you do not control through the [`log/slog`
+5. Give [destinations](#several-destinations) the logger's own format where you
+   can, because a second format encodes each record again.
+6. Route only code you do not control through the [`log/slog`
    handler](#logslog). Application hot paths belong on typed events.
-6. Benchmark with the same payload, features, writer semantics, and CPU count as
+7. Benchmark with the same payload, features, writer semantics, and CPU count as
    the alternatives being compared.
 
 The repository includes allocation regression coverage in
@@ -1118,6 +1234,23 @@ slog's own record construction sets a floor of about 22 ns for every library.
 The host was shared with other jobs during these runs (load average about 60 on
 48 cores), which makes every row slower than it is on an idle machine, so
 compare the columns rather than the absolute numbers.
+
+A second output for the same typed event, next to the logger's own JSON, was
+measured on 2027-01-01 in 80 passes:
+
+| Second output | ns/op |
+|---|---|
+| None | 159 |
+| JSON writer in `Destinations` | 323 |
+| Console writer in `Destinations` | 524 |
+| Console writer of a second, asynchronous logger | 461 |
+| JSON to a syslog server over TCP | 467 |
+| Console writer in `Destinations`, with the caller | 4520 (2 allocs) |
+| Console writer of a second logger, with the caller | 9891 (4 allocs) |
+
+These benchmarks run on one CPU, so the work of the goroutine behind a writer is
+part of the number. The row for the server is the log call alone, without the
+sending.
 
 The medians are checked in as [`bench/results.txt`](bench/results.txt). Numbers
 depend on hardware, Go version, payload, and writer configuration, so measure in

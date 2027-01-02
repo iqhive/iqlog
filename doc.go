@@ -19,6 +19,10 @@
 // bitbucket.org/iqhive/iqlog/v3 wrapper, are never reported. [Logger.EventAt] requires a non-empty function; a file without a
 // function is ignored, and empty function and file values suppress the caller.
 //
+// [Config.Destinations] sends records to more outputs at once, which are writers
+// and syslog servers. Each [Destination] has its own format, level and queue, so
+// one that is slow or away does not hold up the others.
+//
 // Package-level functions such as [Info] and [InfoEvent] write through the
 // logger returned by [Default], which [SetDefault] replaces.
 //

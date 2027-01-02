@@ -53,8 +53,9 @@ var _ slog.Handler = (*slogHandler)(nil)
 // should still call the typed event methods directly.
 //
 // WithAttrs reads the values it is given, and records do not read them again.
-// The exception is a JSON logger that is switched to the console: its first
-// console record does, so a map given to With must not change before that.
+// The exception is a JSON logger that is switched to the console, or given a
+// console destination: its first console record does, so a map given to With
+// must not change before that.
 //
 // Handle returns nil after a closed logger, and returns the event's build
 // error when an attribute carried invalid raw JSON.
@@ -93,8 +94,8 @@ type slogHandler struct {
 // slogPre holds the attributes of one WithAttrs call, which follow those of
 // parent, and their encoding, which Handle appends with one copy.
 //
-// WithAttrs encodes the format the logger writes. The other one, for a logger
-// whose format changes later, waits until a record needs it, except that a
+// WithAttrs encodes the formats that the logger and its destinations write. One
+// that none of them writes yet waits until a record needs it, except that a
 // console logger encodes a value that can change as JSON straight away: many
 // packages call With before main installs a JSON logger, and by the first
 // record the value may be changing. The reverse is not done, because encoding
@@ -195,8 +196,12 @@ func (h *slogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	c := *h
 	c.pre = &slogPre{parent: h.pre, prefix: h.prefix, prefixEscape: h.prefixEscape, attrs: attrs}
 	c.pre.encode(cfg.format, l, cfg)
-	if cfg.format == FormatConsole && slogAttrsCanChange(attrs) {
-		c.pre.encode(FormatJSON, l, cfg)
+	set, other := l.writer.destinations.Load(), FormatJSON
+	if cfg.format == FormatJSON {
+		other = FormatConsole
+	}
+	if set.uses(other) || cfg.format == FormatConsole && slogAttrsCanChange(attrs) {
+		c.pre.encode(other, l, cfg)
 	}
 	return &c
 }
@@ -254,9 +259,17 @@ func (h *slogHandler) Handle(ctx context.Context, r slog.Record) error {
 	}
 	var preErr error
 	if h.pre != nil {
-		pre := h.pre.in(e.config.format, l, e.config)
+		// with destinations, not every record is in the logger's own format
+		format := FormatConsole
+		if e.jsonMode {
+			format = FormatJSON
+		}
+		pre := h.pre.in(format, l, e.config)
 		e.output = append(e.output, pre.text...)
 		preErr = pre.err
+		if e.also != nil {
+			e.also.output = append(e.also.output, h.pre.in(FormatJSON, l, e.config).text...)
+		}
 	}
 	// Captured as values so the inlined closure does not reload them from
 	// the handler on every attribute.
@@ -332,6 +345,9 @@ func writeSlogAttr(e *Event, prefix string, prefixEscape bool, a slog.Attr) {
 	}
 	out := e.output
 	if !e.jsonMode {
+		if e.also != nil {
+			writeSlogAttr(e.also, prefix, prefixEscape, slog.Attr{Key: a.Key, Value: v})
+		}
 		out = append(out, prefix...)
 		out = append(out, name...)
 		e.output = append(out, '=')

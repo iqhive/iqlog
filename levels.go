@@ -24,9 +24,10 @@ const (
 // terminal reports whether a level terminates the process (panics or exits).
 func (l Level) terminal() bool { return l >= LevelPanic }
 
-// Level returns the logger's current minimum level.
+// Level returns the logger's current minimum level. A destination that has a
+// level of its own can get records below it.
 func (l *Logger) Level() Level {
-	return Level(l.level.Load())
+	return l.config.Load().level
 }
 
 // defaultLevel is the minimum level an unset Config.Level selects, and so the
@@ -64,8 +65,8 @@ func (l *Logger) setLevel(level Level) {
 }
 
 // Enabled reports whether a record at level, one of LevelTrace to LevelFatal,
-// would be emitted. Log and Event record any other value at LevelError, which
-// Enabled does not take into account.
+// would be emitted, by the logger or to a destination. Log and Event record
+// any other value at LevelError, which Enabled does not take into account.
 //
 // The level is tested first: it lives on the logger itself, whereas the
 // closed flag is a further pointer away on the shared writer state. A level
@@ -73,7 +74,7 @@ func (l *Logger) setLevel(level Level) {
 // common case for the slog handler's Enabled on a disabled level. Both flags
 // are independent atomics, so the order does not change the result.
 func (l *Logger) Enabled(level Level) bool {
-	return l.Level() <= level && !l.writer.closed.Load()
+	return Level(l.level.Load()) <= level && !l.writer.closed.Load()
 }
 
 // Enabled reports whether the default logger would emit level.

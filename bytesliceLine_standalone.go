@@ -1,13 +1,20 @@
 package iqlog
 
+import "time"
+
 // Event is a single-use structured log event obtained from a Logger; the
 // zero value is not usable. It is not safe for concurrent use. Msg, Msgs,
 // Msgf, and Discard consume the event and recycle it, so the handle must not
 // be used afterwards: a later call through it can act on a different event
 // that has since reused the same storage.
 type Event struct {
-	logger   *Logger
-	config   *loggerConfig
+	logger *Logger
+	config *loggerConfig
+	// set is nil unless the logger has destinations. also is the JSON record
+	// that is built along with this one, a console record, when both formats are
+	// wanted.
+	set      *destinationSet
+	also     *Event
 	jsonMode bool
 	output   []byte
 	// prefixLen marks the end of the package-generated console envelope
@@ -35,6 +42,11 @@ type Event struct {
 	// zero and epochTimePrefix.
 	timeSecond int64
 	timePrefix [jsonTimePrefixLen]byte
+	// when and textStart are set if the logger has destinations. A syslog server
+	// gets the time in the header of its line, and a console record from
+	// textStart on, which is after the time.
+	when      time.Time
+	textStart int
 }
 
 func acquireEvent(l *Logger, cfg *loggerConfig) *Event {
@@ -69,6 +81,13 @@ func (e *Event) release(releaseBuffer bool) {
 	}
 	e.logger = nil
 	e.config = nil
+	if e.set != nil {
+		e.set = nil
+		if e.also != nil {
+			e.also.release(true)
+			e.also = nil
+		}
+	}
 	e.jsonMode = false
 	e.output = buf
 	e.prefixLen = 0

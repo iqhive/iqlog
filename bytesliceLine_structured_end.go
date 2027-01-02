@@ -93,15 +93,15 @@ func (bsl *Event) terminateDisabled(message string) bool {
 	if bsl.exitAfterWrite {
 		logger, exitFunc := bsl.logger, bsl.config.exitFunc
 		bsl.release(true)
-		_ = logger.Flush()
+		_ = logger.flush(true)
 		exitFunc(1)
 	}
 	return true
 }
 
-// finish writes the completed line to the logger's writer under the
-// logger's lock, recycles the line, and exits if the line was started
-// by a Fatal/Panic builder.
+// finish writes the completed line to the destinations, if there are any, and
+// to the logger's writer under the logger's lock, recycles the line, and exits
+// if the line was started by a Fatal/Panic builder.
 func (bsl *Event) finish() {
 	line := bsl.output
 	copied := false
@@ -110,7 +110,12 @@ func (bsl *Event) finish() {
 		copied = unsafe.SliceData(line) != unsafe.SliceData(bsl.output)
 	}
 
-	owned := bsl.logger.writeRecord(line, bsl.level, false)
+	var owned bool
+	if bsl.set == nil {
+		owned = bsl.logger.writeRecord(line, bsl.level, false)
+	} else {
+		owned = bsl.writeToAll(line)
+	}
 	// An async writer takes ownership of line and recycles it once written.
 	// When line was the sanitized copy, the event's own buffer was not handed
 	// over and stays pooled with the event; when the copy was written
@@ -135,7 +140,7 @@ func (bsl *Event) finish() {
 		_ = logger.Flush()
 		panic(panicMsg)
 	}
-	_ = logger.Flush()
+	_ = logger.flush(true)
 	exitFunc(1)
 }
 
@@ -175,7 +180,7 @@ func (bsl *Event) Discard() {
 		logger := bsl.logger
 		exitFunc := bsl.config.exitFunc
 		bsl.release(true)
-		_ = logger.Flush()
+		_ = logger.flush(true)
 		exitFunc(1)
 		return
 	}
@@ -236,10 +241,14 @@ func (bsl *Event) Msgf(format string, args ...interface{}) {
 }
 
 func (bsl *Event) writeFinalConsole(msg string, args ...interface{}) {
+	from := len(bsl.output)
 	bsl.output = append(bsl.output, msg...)
 	for _, arg := range args {
 		bsl.output = append(bsl.output, ' ')
 		bsl.output = appendMsgArg(bsl.output, arg, false)
+	}
+	if bsl.also != nil {
+		bsl.also.endJSON(bsl.output[from:])
 	}
 	bsl.output = append(bsl.output, '\n')
 
@@ -250,10 +259,22 @@ func (bsl *Event) writeFinalConsoleF(format string, args ...interface{}) {
 	// Formatted straight into the record: the whole-line sanitizer in finish
 	// escapes any control bytes the message carries, so no scratch copy is
 	// needed here.
+	from := len(bsl.output)
 	bsl.output = appendFormatted(bsl.output, format, args)
+	if bsl.also != nil {
+		bsl.also.endJSON(bsl.output[from:])
+	}
 	bsl.output = append(bsl.output, '\n')
 
 	bsl.finish()
+}
+
+// endJSON ends the JSON record that goes along with a console one. text is the
+// message as the console has it, so that arguments are formatted only once.
+func (bsl *Event) endJSON(text []byte) {
+	bsl.output = append(bsl.output, `,"message":"`...)
+	bsl.output = appendJSONEscaped(bsl.output, unsafeString(text))
+	bsl.output = append(bsl.output, "\"}\n"...)
 }
 
 func (bsl *Event) writeFinalJSON(msg string, args ...interface{}) {

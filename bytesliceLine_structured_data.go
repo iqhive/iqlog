@@ -68,6 +68,9 @@ func (bsl *Event) Int(name string, val int) *Event {
 		bsl.appendJSONKey(name)
 		bsl.output = strconv.AppendInt(bsl.output, int64(val), 10)
 	} else {
+		if bsl.also != nil {
+			bsl.also.Int(name, val)
+		}
 		bsl.output = append(bsl.output, name...)
 		bsl.output = append(bsl.output, '=')
 		bsl.output = strconv.AppendInt(bsl.output, int64(val), 10)
@@ -85,6 +88,9 @@ func (bsl *Event) Int64(name string, val int64) *Event {
 		bsl.appendJSONKey(name)
 		bsl.output = strconv.AppendInt(bsl.output, val, 10)
 	} else {
+		if bsl.also != nil {
+			bsl.also.Int64(name, val)
+		}
 		bsl.output = append(bsl.output, name...)
 		bsl.output = append(bsl.output, '=')
 		bsl.output = strconv.AppendInt(bsl.output, val, 10)
@@ -104,6 +110,9 @@ func (bsl *Event) Str(name string, s string) *Event {
 		bsl.output = appendJSONEscaped(bsl.output, s)
 		bsl.output = append(bsl.output, '"')
 	} else {
+		if bsl.also != nil {
+			bsl.also.Str(name, s)
+		}
 		bsl.output = append(bsl.output, name...)
 		bsl.output = append(bsl.output, '=')
 		bsl.output = append(bsl.output, s...)
@@ -121,6 +130,9 @@ func (bsl *Event) Float32(name string, f float32) *Event {
 		bsl.appendJSONKey(name)
 		bsl.output = appendJSONFloat(bsl.output, float64(f), 32)
 	} else {
+		if bsl.also != nil {
+			bsl.also.Float32(name, f)
+		}
 		bsl.output = append(bsl.output, name...)
 		bsl.output = append(bsl.output, '=')
 		bsl.output = strconv.AppendFloat(bsl.output, float64(f), 'f', -1, 32)
@@ -138,6 +150,9 @@ func (bsl *Event) Float64(name string, f float64) *Event {
 		bsl.appendJSONKey(name)
 		bsl.output = appendJSONFloat(bsl.output, f, 64)
 	} else {
+		if bsl.also != nil {
+			bsl.also.Float64(name, f)
+		}
 		bsl.output = append(bsl.output, name...)
 		bsl.output = append(bsl.output, '=')
 		bsl.output = strconv.AppendFloat(bsl.output, f, 'f', -1, 64)
@@ -159,6 +174,9 @@ func (bsl *Event) Bool(name string, b bool) *Event {
 			bsl.output = append(bsl.output, "false"...)
 		}
 	} else {
+		if bsl.also != nil {
+			bsl.also.Bool(name, b)
+		}
 		if b {
 			bsl.output = append(bsl.output, name...)
 			bsl.output = append(bsl.output, "=true "...)
@@ -181,6 +199,9 @@ func (bsl *Event) Any(name string, v any) *Event {
 			bsl.appendJSONKey(name)
 			bsl.output = append(bsl.output, "null"...)
 		} else {
+			if bsl.also != nil {
+				bsl.also.Any(name, nil)
+			}
 			bsl.output = append(bsl.output, name...)
 			bsl.output = append(bsl.output, "=null "...)
 		}
@@ -235,6 +256,9 @@ func (bsl *Event) Any(name string, v any) *Event {
 	if bsl.jsonMode {
 		bsl.appendJSONKey(name)
 	} else {
+		if bsl.also != nil {
+			bsl.also.Any(name, v)
+		}
 		bsl.output = append(bsl.output, name...)
 		bsl.output = append(bsl.output, '=')
 	}
@@ -327,6 +351,9 @@ func (e *Event) Uint64(name string, value uint64) *Event {
 	if e.jsonMode {
 		e.appendJSONKey(name)
 	} else {
+		if e.also != nil {
+			e.also.Uint64(name, value)
+		}
 		e.output = append(e.output, name...)
 		e.output = append(e.output, '=')
 	}
@@ -396,6 +423,9 @@ func (e *Event) Time(name string, value time.Time) *Event {
 		e.output = value.AppendFormat(e.output, time.RFC3339Nano)
 		e.output = append(e.output, '"')
 	} else {
+		if e.also != nil {
+			e.also.Time(name, value)
+		}
 		e.output = append(e.output, name...)
 		e.output = append(e.output, '=')
 		e.output = value.AppendFormat(e.output, time.RFC3339Nano)
@@ -422,6 +452,9 @@ func (e *Event) Bytes(name string, value []byte) *Event {
 		e.output = base64.StdEncoding.AppendEncode(e.output, value)
 		e.output = append(e.output, '"')
 	} else {
+		if e.also != nil {
+			e.also.Bytes(name, value)
+		}
 		e.output = append(e.output, name...)
 		e.output = append(e.output, '=')
 		e.output = base64.StdEncoding.AppendEncode(e.output, value)
@@ -439,6 +472,9 @@ func (e *Event) RawJSON(name string, value []byte) *Event {
 		e.appendJSONKey(name)
 		e.appendRawJSON(name, value)
 	} else {
+		if e.also != nil {
+			e.also.RawJSON(name, value)
+		}
 		e.output = append(e.output, name...)
 		e.output = append(e.output, '=')
 		e.appendRawJSON(name, value)

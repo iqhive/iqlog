@@ -68,4 +68,13 @@ BenchmarkSlogHandlerParallel-8                      369280          305.6 ns/op 
 BenchmarkIQLogSlogHandlerParallel-8                1301053          85.97 ns/op            0 B/op            0 allocs/op
 BenchmarkZerologSlogHandlerParallel-8              1000000          113.8 ns/op            0 B/op            0 allocs/op
 BenchmarkPhusluSlogHandlerParallel-8               1219158          97.82 ns/op            0 B/op            0 allocs/op
+
+# IQLogDestinations and IQLogTwoLoggers: 2027-01-01, tree of the commit that added them, medians of 80 passes with -benchtime 100ms -count 1 -cpu 1
+BenchmarkIQLogDestinations/None                     811346          158.6 ns/op            0 B/op            0 allocs/op
+BenchmarkIQLogDestinations/JSON                     373864            323 ns/op            0 B/op            0 allocs/op
+BenchmarkIQLogDestinations/Console                  235672          524.1 ns/op            0 B/op            0 allocs/op
+BenchmarkIQLogDestinations/Server                   260168          466.6 ns/op          144 B/op            0 allocs/op
+BenchmarkIQLogDestinations/ConsoleWithCaller         25365           4520 ns/op          513 B/op            2 allocs/op
+BenchmarkIQLogTwoLoggers/Console                    264204          461.4 ns/op            0 B/op            0 allocs/op
+BenchmarkIQLogTwoLoggers/ConsoleWithCaller           12230           9891 ns/op         1049 B/op            4 allocs/op
 PASS

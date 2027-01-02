@@ -18,8 +18,10 @@ const maxLineLen = 1024
 // Logger is an independently configurable logger. Its fields are private;
 // construct one with New.
 type Logger struct {
-	ctx    context.Context
-	err    error
+	ctx context.Context
+	err error
+	// level is the lowest level that the logger or a destination wants. The
+	// logger's own is in config.
 	level  atomic.Int32
 	config atomic.Pointer[loggerConfig]
 	writer *writerState
@@ -57,6 +59,13 @@ type writerState struct {
 	// detectColor is set once a logger that writes here colours terminals by
 	// itself. From then on every writer is probed, whichever copy installs it.
 	detectColor atomic.Bool
+	// destinations is nil without any. It is not part of the configuration
+	// snapshot, of which each logger copy has its own, so that the copies follow
+	// a change as they do for the writer.
+	destinations atomic.Pointer[destinationSet]
+	// leaving are the outputs that SetConfig has replaced, for as long as their
+	// goroutines run. mu guards it.
+	leaving []destinationOutput
 }
 
 // outputState is the writer in use and the settings it was installed with. It
@@ -279,6 +288,7 @@ func (l *Logger) takeWriteError() error {
 }
 
 // Dropped returns the number of records rejected by overflow-drop policy.
+// DestinationStats has the numbers of the destinations.
 func (l *Logger) Dropped() uint64 { return l.writer.dropped.Load() }
 func Dropped() uint64             { return Default().Dropped() }
 
@@ -312,7 +322,7 @@ func (l *Logger) copy() *Logger {
 	// gates in newEventContextAt cannot disagree in the copy
 	cfg := l.config.Load()
 	nl.config.Store(cfg)
-	nl.level.Store(int32(cfg.level))
+	nl.level.Store(int32(l.writer.destinations.Load().gate(cfg.level)))
 	nl.fields = append([]field(nil), l.fields...)
 	return nl
 }

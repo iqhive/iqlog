@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"testing"
 	"time"
 
@@ -224,6 +225,87 @@ func BenchmarkPhusluParallel(b *testing.B) {
 			logger.Info().Str("rate", "15").Int("low", 16).Float32("high", 123.2).Msg(msg)
 		}
 	})
+}
+
+// What a second output adds to a log call. The goroutine behind a writer runs
+// on the same CPU with -cpu 1, so its work is part of the number. The timer
+// stops while a server gets its lines, so that row is the log call alone.
+func BenchmarkIQLogDestinations(b *testing.B) {
+	address := discardServer(b)
+	for _, row := range []struct {
+		name        string
+		destination iqlog.Destination
+		callerDepth int
+	}{
+		{"None", iqlog.Destination{}, 0},
+		{"JSON", iqlog.Destination{Writer: io.Discard, Format: iqlog.FormatJSON}, 0},
+		{"Console", iqlog.Destination{Writer: io.Discard}, 0},
+		{"Server", iqlog.Destination{Address: address, Format: iqlog.FormatJSON}, 0},
+		{"ConsoleWithCaller", iqlog.Destination{Writer: io.Discard}, 1},
+	} {
+		b.Run(row.name, func(b *testing.B) {
+			cfg := iqlog.Config{Format: iqlog.FormatJSON, Writer: io.Discard, CallerDepth: row.callerDepth}
+			if row.name != "None" {
+				cfg.Destinations = []iqlog.Destination{row.destination}
+			}
+			logger := iqlog.MustNew(cfg)
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				logger.InfoEvent().Str("rate", "15").Int("low", 16).Float32("high", 123.2).Msg(msg)
+				if row.name == "Server" && i%5000 == 0 {
+					b.StopTimer()
+					for logger.DestinationStats()[0].Waiting > 0 {
+						time.Sleep(time.Millisecond)
+					}
+					b.StartTimer()
+				}
+			}
+			b.StopTimer()
+			if err := logger.Close(); err != nil { // records were dropped
+				b.Error(err)
+			}
+		})
+	}
+}
+
+// The Console rows above with a logger for each output.
+func BenchmarkIQLogTwoLoggers(b *testing.B) {
+	for _, row := range []struct {
+		name        string
+		callerDepth int
+	}{{"Console", 0}, {"ConsoleWithCaller", 1}} {
+		b.Run(row.name, func(b *testing.B) {
+			logger := iqlog.MustNew(iqlog.Config{Format: iqlog.FormatJSON, Writer: io.Discard, CallerDepth: row.callerDepth})
+			second := iqlog.MustNew(iqlog.Config{Writer: io.Discard, WriterMode: iqlog.WriterAsync, CallerDepth: row.callerDepth})
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				logger.InfoEvent().Str("rate", "15").Int("low", 16).Float32("high", 123.2).Msg(msg)
+				second.InfoEvent().Str("rate", "15").Int("low", 16).Float32("high", 123.2).Msg(msg)
+			}
+			b.StopTimer()
+			_ = second.Close()
+		})
+	}
+}
+
+// discardServer returns the address of a server that reads lines and ignores
+// them.
+func discardServer(b *testing.B) string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(io.Discard, conn) }()
+		}
+	}()
+	return "tcp://" + listener.Addr().String()
 }
 
 func BenchmarkIQLogInfo(b *testing.B) {

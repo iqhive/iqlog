@@ -3,8 +3,10 @@ package iqlog
 import (
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type asyncItem struct {
@@ -91,11 +93,13 @@ func (aw *asyncWriter) loop() {
 func (aw *asyncWriter) writeRecovered(buf []byte, level Level) {
 	defer func() {
 		if r := recover(); r != nil && aw.onErr != nil {
-			aw.onErr(fmt.Errorf("iqlog: log writer panicked: %v", r))
+			aw.onErr(writerPanic(r))
 		}
 	}()
 	aw.write(buf, level)
 }
+
+func writerPanic(value any) error { return fmt.Errorf("iqlog: log writer panicked: %v", value) }
 
 func (aw *asyncWriter) write(buf []byte, level Level) {
 	n, err := aw.writeSerialized(buf, level)
@@ -231,14 +235,21 @@ func (aw *asyncWriter) Close() error {
 	return nil
 }
 
-// Flush waits for every record the writer had accepted when Flush was called.
-// The state is read under writer.mu: a reconfiguration drains the writer it
-// retires while holding that lock, so records queued on the previous writer
-// have been written by the time the new one is observed here.
-func (l *Logger) Flush() error {
+// Flush waits for every record the writer had accepted when Flush was called,
+// and up to 5 seconds for those the destinations had. It does not wait for
+// syslog servers, because each Flush would take that long while one is away.
+func (l *Logger) Flush() error { return l.flush(false) }
+
+// flush is Flush, and waits for the servers as well if the program is about to
+// end. The state is read under writer.mu: a reconfiguration drains the writer it
+// retires while holding that lock, so records queued on the previous writer have
+// been written by the time the new one is observed here. It does not do so for
+// destinations, and outputs includes those that it is still draining.
+func (l *Logger) flush(ending bool) error {
 	l.writer.mu.Lock()
 	closed := l.writer.closed.Load()
 	state := l.writer.active.Load()
+	outputs := l.writer.outputs()
 	l.writer.mu.Unlock()
 	if closed {
 		return ErrClosed
@@ -246,17 +257,27 @@ func (l *Logger) Flush() error {
 	if aw, ok := state.out.(*asyncWriter); ok {
 		aw.Flush()
 	}
+	if len(outputs) > 0 {
+		if !ending {
+			outputs = slices.DeleteFunc(outputs, isServer)
+		}
+		drain(outputs, time.Now().Add(destinationDrainWait), destinationOutput.flush)
+	}
 	return l.takeWriteError()
 }
 
 // Close drains and stops the writer. The drain happens under writer.mu so a
 // concurrent Flush cannot return before the accepted records are written.
+// Destinations have 5 seconds to write or send what they have queued.
 func (l *Logger) Close() error {
 	l.writer.mu.Lock()
-	if l.writer.closed.Swap(true) {
+	if l.writer.closed.Load() {
 		l.writer.mu.Unlock()
 		return nil
 	}
+	// before the writer, which has to say what could not be sent to a server
+	l.writer.closeDestinations()
+	l.writer.closed.Store(true)
 	// Writes go to io.Discard from here on, but Config() keeps reporting the
 	// caller-owned destination, which Close does not touch, so a logger can be
 	// rebuilt from a closed one's configuration.

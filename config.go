@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -133,7 +134,21 @@ type Config struct {
 	// becomes the os_log subsystem / event source name. When set it takes
 	// precedence over Writer and SyslogHost. The feature is opt-in; the
 	// default path does no native-log work.
-	NativeLog        bool
+	NativeLog bool
+	// Destinations get records as well, in addition to the output that Writer,
+	// SyslogHost or NativeLog selects. Each has its own format, level and queue,
+	// so Format, Level, Color, WriterMode, BufferSize and OverflowPolicy here are
+	// for the logger's own output. What a record contains, such as the time and
+	// the caller, is set here for all of them.
+	//
+	// SetConfig replaces them. A destination with the same Writer and BufferSize
+	// as before keeps its queue, and so does a syslog server with the same
+	// Address, Hostname, Program, Facility and BufferSize, along with its
+	// connection. SetConfig waits up to 5 seconds for what the others have
+	// queued. Loggers made with WithFields and the like follow such a change, as
+	// they do for Writer, but those made before it leave out records below the
+	// levels that were in use then.
+	Destinations     []Destination
 	ContextExtractor func(context.Context) map[string]any
 	WriterMode       WriterMode
 	BufferSize       int
@@ -148,9 +163,13 @@ type Config struct {
 }
 
 type loggerConfig struct {
-	format          Format
-	level           Level
+	format Format
+	level  Level
+	// includeTime is for records in format. Destinations can have the other
+	// one, and their records go by consoleTime, which is Config.IncludeTime, or
+	// by jsonTimeMode.
 	includeTime     bool
+	consoleTime     bool
 	timestampLayout string
 	jsonTimeMode    JSONTimeMode
 	callerDepth     int
@@ -175,14 +194,18 @@ type loggerConfig struct {
 	// record. It is derived from the other fields by usesFastClock, in
 	// snapshot and again in updateConfig, because the format and time mode
 	// can change after the snapshot is built.
-	fastClock        bool
+	fastClock bool
+	// microClock is fastClock for records that go to destinations, where one
+	// reading has to do for both formats.
+	microClock       bool
 	escapeFieldNames bool
 }
 
+// defaultBufferSize is the number of records a queue holds when the
+// configuration does not say.
+const defaultBufferSize = 1000
+
 func normalizeConfig(cfg Config) Config {
-	if cfg.Format == FormatJSON {
-		cfg.IncludeTime = cfg.JSONTimeMode != JSONTimeDisabled
-	}
 	cfg.Level = clampLevel(cfg.Level)
 	if cfg.Writer == nil {
 		cfg.Writer = os.Stderr
@@ -197,8 +220,9 @@ func normalizeConfig(cfg Config) Config {
 		cfg.TimestampLayout = defaultConsoleTimestampLayout
 	}
 	if cfg.BufferSize == 0 {
-		cfg.BufferSize = 1000
+		cfg.BufferSize = defaultBufferSize
 	}
+	cfg.Destinations = normalizeDestinations(cfg.Destinations)
 	if cfg.WriterMode == WriterRing && cfg.OverflowPolicy == OverflowBlock {
 		cfg.OverflowPolicy = OverflowSync
 	}
@@ -216,9 +240,24 @@ func normalizeConfig(cfg Config) Config {
 // would otherwise panic or exhaust the memory.
 const maxBufferSize = 1 << 24
 
+var (
+	errFormat         = errors.New("iqlog: invalid format")
+	errOverflowPolicy = errors.New("iqlog: invalid overflow policy")
+)
+
+func validateBufferSize(size int) error {
+	if size < 0 {
+		return errors.New("iqlog: buffer size must not be negative")
+	}
+	if size > maxBufferSize {
+		return fmt.Errorf("iqlog: buffer size must not exceed %d records", maxBufferSize)
+	}
+	return nil
+}
+
 func validateConfig(cfg Config) error {
-	if cfg.Format != FormatConsole && cfg.Format != FormatJSON {
-		return errors.New("iqlog: invalid format")
+	if cfg.Format > FormatJSON {
+		return errFormat
 	}
 	if cfg.CallerDepth < 0 {
 		return errors.New("iqlog: caller depth must not be negative")
@@ -226,22 +265,31 @@ func validateConfig(cfg Config) error {
 	if cfg.CallerPathMode > CallerPathFile {
 		return errors.New("iqlog: invalid caller path mode")
 	}
-	if cfg.BufferSize < 0 {
-		return errors.New("iqlog: buffer size must not be negative")
-	}
-	if cfg.BufferSize > maxBufferSize {
-		return fmt.Errorf("iqlog: buffer size must not exceed %d records", maxBufferSize)
+	if err := validateBufferSize(cfg.BufferSize); err != nil {
+		return err
 	}
 	if cfg.WriterMode > WriterRing {
 		return errors.New("iqlog: invalid writer mode")
 	}
 	if cfg.OverflowPolicy > OverflowSync {
-		return errors.New("iqlog: invalid overflow policy")
+		return errOverflowPolicy
 	}
 	if cfg.JSONTimeMode > JSONTimeCustom {
 		return errors.New("iqlog: invalid JSON time mode")
 	}
-	if cfg.Format == FormatJSON && cfg.JSONTimeMode == JSONTimeCustom && cfg.TimestampLayout == "" {
+	if err := validateJSONTime(cfg.Format, cfg); err != nil {
+		return err
+	}
+	for i, d := range cfg.Destinations {
+		if err := validateDestination(d, cfg); err != nil {
+			return destinationError(i, err)
+		}
+	}
+	return nil
+}
+
+func validateJSONTime(format Format, cfg Config) error {
+	if format == FormatJSON && cfg.JSONTimeMode == JSONTimeCustom && cfg.TimestampLayout == "" {
 		return errors.New("iqlog: custom JSON time mode requires a timestamp layout")
 	}
 	return nil
@@ -296,7 +344,7 @@ func (l *Logger) updateConfig(update func(*loggerConfig)) {
 	update(&next)
 	next.fastClock = next.usesFastClock()
 	l.config.Store(&next)
-	l.level.Store(int32(next.level))
+	l.level.Store(int32(l.writer.destinations.Load().gate(next.level)))
 	l.cfgMu.Unlock()
 }
 
@@ -349,6 +397,7 @@ func (l *Logger) setConfig(input Config) error {
 		// process started from a terminal does not colour its syslog datagrams.
 		terminal: l.colorsTerminal(snapshot, configured),
 	}
+	destinations := l.newDestinationSet(cfg.Destinations, snapshot)
 	l.writer.mu.Lock()
 	if l.writer.closed.Load() {
 		l.writer.mu.Unlock()
@@ -357,15 +406,22 @@ func (l *Logger) setConfig(input Config) error {
 	}
 	old := l.writer.active.Load()
 	l.writer.active.Store(next)
+	deadline := time.Now().Add(destinationDrainWait)
+	left := l.useDestinations(destinations)
 	l.cfgMu.Lock()
 	l.config.Store(snapshot)
-	l.level.Store(int32(cfg.Level))
+	l.level.Store(int32(destinations.gate(cfg.Level)))
 	l.cfgMu.Unlock()
+	// The replaced destinations have a time limit and the previous writer has
+	// none, so they do not wait for it.
+	var leaving sync.WaitGroup
+	leaving.Go(func() { drain(left, deadline, destinationOutput.close) })
 	// The previous writer is drained while writer.mu is still held, so a
 	// concurrent Flush observes the new writer only after the records accepted
 	// by the old one have been written.
 	err := l.writer.retireWriter(old.out, configured)
 	l.writer.mu.Unlock()
+	leaving.Wait()
 	return err
 }
 
@@ -382,14 +438,21 @@ func (l *Logger) queueError(err error) {
 func (l *Logger) Config() Config {
 	cfg := l.config.Load()
 	state := l.writer.active.Load()
+	set := l.writer.destinations.Load()
+	includeTime := cfg.includeTime
+	if set.uses(FormatConsole) {
+		// what was given, and not what a JSON logger makes of it
+		includeTime = cfg.consoleTime
+	}
 	return Config{
 		Format: cfg.format, Level: cfg.level, Writer: state.configured,
 		ConcurrentWriter: state.concurrentWriter,
 		EscapeFieldNames: cfg.escapeFieldNames,
-		IncludeTime:      cfg.includeTime, TimestampLayout: cfg.timestampLayout, JSONTimeMode: cfg.jsonTimeMode,
+		IncludeTime:      includeTime, TimestampLayout: cfg.timestampLayout, JSONTimeMode: cfg.jsonTimeMode,
 		CallerDepth: cfg.callerDepth, CallerPathMode: cfg.callerPathMode, Color: cfg.colorForced, DisableColor: !cfg.color,
 		colorOff:        !cfg.color && !cfg.disableColor,
 		ApplicationName: cfg.applicationName, SyslogHost: state.syslogHost, NativeLog: state.nativeLog,
+		Destinations:     set.configured(),
 		ContextExtractor: cfg.contextExtractor, ExitFunc: cfg.exitFunc, Now: cfg.now,
 		WriterMode: state.writerMode, BufferSize: state.bufferSize, OverflowPolicy: state.overflowPolicy,
 	}
@@ -432,7 +495,7 @@ func (cfg Config) snapshot() *loggerConfig {
 	snapshot := &loggerConfig{
 		format:           cfg.Format,
 		level:            cfg.Level,
-		includeTime:      cfg.IncludeTime,
+		consoleTime:      cfg.IncludeTime,
 		timestampLayout:  cfg.TimestampLayout,
 		jsonTimeMode:     cfg.JSONTimeMode,
 		callerDepth:      cfg.CallerDepth,
@@ -446,8 +509,32 @@ func (cfg Config) snapshot() *loggerConfig {
 		now:              cfg.Now,
 		escapeFieldNames: cfg.EscapeFieldNames,
 	}
+	snapshot.includeTime = snapshot.stamps(cfg.Format)
 	snapshot.fastClock = snapshot.usesFastClock()
+	snapshot.microClock = isPackageClock(cfg.Now) && cfg.TimestampLayout == defaultConsoleTimestampLayout
 	return snapshot
+}
+
+// stamps reports whether records in format show the time.
+func (cfg *loggerConfig) stamps(format Format) bool {
+	if format == FormatJSON {
+		return cfg.jsonTimeMode != JSONTimeDisabled
+	}
+	return cfg.consoleTime
+}
+
+// showsTime reports whether records in one of formats show the time.
+func (cfg *loggerConfig) showsTime(formats formatSet) bool {
+	return formats&(1<<FormatConsole) != 0 && cfg.stamps(FormatConsole) || formats&(1<<FormatJSON) != 0 && cfg.stamps(FormatJSON)
+}
+
+// clock reads the time for a record that goes to destinations.
+func (cfg *loggerConfig) clock() time.Time {
+	if cfg.microClock {
+		sec, usec := wallClock()
+		return time.Unix(sec, usec*1000)
+	}
+	return cfg.now()
 }
 
 // usesFastClock reports whether every record stamped under cfg can take the

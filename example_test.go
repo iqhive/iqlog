@@ -27,6 +27,27 @@ func ExampleLogger_InfoEvent() {
 	// Output: {"level":"INFO","user":"alice","count":2,"message":"handled"}
 }
 
+// Each destination has its own format and level, next to those of the logger.
+func ExampleDestination() {
+	var file bytes.Buffer
+	log := iqlog.MustNew(iqlog.Config{
+		Writer: os.Stdout,
+		Destinations: []iqlog.Destination{
+			{Writer: &file, Format: iqlog.FormatJSON, Level: iqlog.LevelDebug},
+		},
+	})
+	log.Debug("cache is cold")
+	log.InfoEvent().Int("port", 8080).Msg("listening")
+	if err := log.Close(); err != nil { // waits until the file has it all
+		fmt.Println(err)
+	}
+	fmt.Print(file.String())
+	// Output:
+	// INFO port=8080 listening
+	// {"level":"DEBUG","message":"cache is cold"}
+	// {"level":"INFO","port":8080,"message":"listening"}
+}
+
 func ExampleLogger_LogContext() {
 	type key struct{}
 	var out bytes.Buffer

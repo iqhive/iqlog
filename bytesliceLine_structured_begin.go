@@ -52,10 +52,11 @@ func (l *Logger) newEventContextAt(ctx context.Context, level Level, origin *eve
 		return nil
 	}
 	cfg := l.config.Load()
+	set := l.writer.destinations.Load()
 	// Both gates are consulted because a copy or an in-flight reconfiguration
 	// can briefly publish one before the other; a terminal level is never
 	// dropped by either.
-	if gate > level || cfg.level > level {
+	if gate > level || cfg.level > level && !set.wantsBelow(level) {
 		if !terminal {
 			return nil
 		}
@@ -88,38 +89,43 @@ func (l *Logger) newEventContextAt(ctx context.Context, level Level, origin *eve
 	} else if cfg.callerDepth > 0 {
 		captureCallerScan(cfg.callerDepth, cfg.callerPathMode, &e.callerData)
 	}
-	// The timestamp opens the record for every encoder, so it is written
-	// before the level and caller. The clock is read as late as possible,
-	// after the caller scan.
-	if e.includeTime {
-		if origin != nil && origin.explicitTime {
-			if origin.when.IsZero() {
-				e.includeTime = false
-			} else {
-				e.writeTimestamp(origin.when)
-			}
-		} else if cfg.fastClock {
-			// One reading of the wall clock, written here rather than
-			// through a helper so the stamp costs no extra frame. fastClock
-			// guarantees the encoder is one of the two fixed-width
-			// microsecond layouts, which is all the reading resolves.
-			sec, usec := wallClock()
-			if e.jsonMode {
-				e.writeJSONTimestampMicros(sec, usec)
-			} else {
-				// time.Unix builds a Local time without allocating, so the
-				// console encoder keeps the clock's own zone exactly as it
-				// does for time.Now
-				e.output = appendTimestamp(e.output, time.Unix(sec, usec*1000), cfg, false)
-			}
-		} else {
-			e.writeTimestamp(cfg.now())
-		}
-	}
-	if e.jsonMode {
-		e.writeInitialJSON(level, origin)
+	if set != nil {
+		e.set = set
+		e.openForDestinations(origin)
 	} else {
-		e.writeInitialConsole(level, origin)
+		// The timestamp opens the record for every encoder, so it is written
+		// before the level and caller. The clock is read as late as possible,
+		// after the caller scan.
+		if e.includeTime {
+			if origin != nil && origin.explicitTime {
+				if origin.when.IsZero() {
+					e.includeTime = false
+				} else {
+					e.writeTimestamp(origin.when)
+				}
+			} else if cfg.fastClock {
+				// One reading of the wall clock, written here rather than
+				// through a helper so the stamp costs no extra frame. fastClock
+				// guarantees the encoder is one of the two fixed-width
+				// microsecond layouts, which is all the reading resolves.
+				sec, usec := wallClock()
+				if e.jsonMode {
+					e.writeJSONTimestampMicros(sec, usec)
+				} else {
+					// time.Unix builds a Local time without allocating, so the
+					// console encoder keeps the clock's own zone exactly as it
+					// does for time.Now
+					e.output = appendTimestamp(e.output, time.Unix(sec, usec*1000), cfg, false)
+				}
+			} else {
+				e.writeTimestamp(cfg.now())
+			}
+		}
+		if e.jsonMode {
+			e.writeInitialJSON(level, origin)
+		} else {
+			e.writeInitialConsole(level, origin)
+		}
 	}
 	for _, field := range l.fields {
 		addField(e, field.key, field.value)
@@ -235,7 +241,7 @@ func (e *Event) writeInitialJSON(level Level, origin *eventOrigin) {
 }
 
 func (e *Event) writeInitialConsole(level Level, origin *eventOrigin) {
-	if e.color && !e.config.colorForced {
+	if e.color && !e.config.colorForced && e.set == nil {
 		e.color = e.logger.writer.active.Load().terminal
 	}
 	if e.color {
