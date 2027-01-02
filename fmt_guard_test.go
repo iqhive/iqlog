@@ -176,6 +176,53 @@ func TestFormatLeavesValuesInUseAlone(t *testing.T) {
 	}
 }
 
+// verbRecorder is told the verbs that fmt asks it to print itself with.
+type verbRecorder func(verb string)
+
+func (r verbRecorder) Format(s fmt.State, verb rune) {
+	if verb == 'v' && s.Flag('#') {
+		r("#v")
+		return
+	}
+	r(string(verb))
+}
+
+// The guard judges an argument by its verb, so it has to match the two the way
+// fmt does. fmt finishes each of these values with other verbs, so the ones
+// that are replaced show which verb the guard has matched them with.
+func TestFormatReaderMatchesFmt(t *testing.T) {
+	directives := []string{"text", "%%", "%v", "%+v", "%#v", "% x", "%s", "%5d", "%-5.2f", "%05.f", "%T", "%p", "%é", "%", "100%",
+		"%*d", "%.*f", "%*.*f", "%[1]v", "%#[2]v", "%[3]s", "%[2]*d", "%[3]*.[2]*[1]f", "%.[2]*d", "%5[2]d", "%[9]v", "%[0]v", "%[x]v", "%[1",
+		"%[1]5d", "%[1].5d", "%.[1]5d", "%[1][2]d", "%[2]#v", "50% 5 ", "%5.", "%**d"}
+	m, _, _ := loops()
+	values := []struct {
+		v    any
+		ends string // the verbs that fmt finishes
+	}{{m, ""}, {&loopText{m}, " v s q x X "}, {&loopSyntax{m}, " #v "}}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 20000 {
+		format := ""
+		for range rng.IntN(6) {
+			format += directives[rng.IntN(len(directives))]
+		}
+		args := make([]any, rng.IntN(5))
+		recorders, want := make([]any, len(args)), make([]bool, len(args))
+		for i := range args {
+			value := values[rng.IntN(len(values))]
+			args[i] = value.v
+			recorders[i] = verbRecorder(func(verb string) {
+				want[i] = want[i] || !strings.Contains(value.ends, " "+verb+" ")
+			})
+		}
+		_ = fmt.Sprintf(format, recorders...)
+		for i, arg := range printableFormatArgs(format, args) {
+			if _, replaced := arg.(string); replaced != want[i] {
+				t.Fatalf("%q: argument %d of %d, %T: replaced %t, want %t", format, i+1, len(args), args[i], replaced, want[i])
+			}
+		}
+	}
+}
+
 // Logging a value that contains itself costs the record that value, not the
 // process its life: fmt would follow it until the stack overflows, and no
 // recover catches that.
