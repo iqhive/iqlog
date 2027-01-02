@@ -216,8 +216,9 @@ func TestBothFormatsShowTheSameTime(t *testing.T) {
 				t.Fatalf("got %q and %q", console.got()[i], record)
 			}
 		}
-		// the clock of macOS itself has whole microseconds only
-		if wantFiner := layout == "nanoseconds" && runtime.GOOS != "darwin"; finer != wantFiner {
+		// The clock of macOS has whole microseconds only, and that of Windows
+		// stands still for so long that all records can have the same time.
+		if wantFiner := layout == "nanoseconds"; finer != wantFiner && (finer || runtime.GOOS == "linux") {
 			t.Errorf("layout %q: times finer than a microsecond: %v", layout, finer)
 		}
 	}
