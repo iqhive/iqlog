@@ -1,0 +1,268 @@
+package iqlog
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"reflect"
+	"runtime/debug"
+	"strings"
+	"testing"
+)
+
+// loopHidden, loopTagged and loopMasked hold a value where encoding/json does
+// not look and fmt does.
+type (
+	loopHidden struct {
+		Name     string
+		registry map[string]any
+	}
+	loopTagged struct {
+		Name string
+		Deps map[string]any `json:"-"`
+	}
+	loopMasked struct{ deps []any }
+	// loopTree needs no interface to contain itself.
+	loopTree []loopTree
+	// loopText prints itself, so fmt does not look inside.
+	loopText struct{ V any }
+)
+
+func (loopMasked) MarshalJSON() ([]byte, error) { return []byte(`"masked"`), nil }
+func (loopText) String() string                 { return "text" }
+
+func loops() (map[string]any, []any, loopTree) {
+	m := map[string]any{"n": 1}
+	m["self"] = m
+	s := []any{1, nil}
+	s[1] = s
+	tree := loopTree{nil}
+	tree[0] = tree
+	return m, s, tree
+}
+
+// Logging a value that contains itself costs the record that value, not the
+// process its life: fmt would follow it until the stack overflows, and no
+// recover catches that.
+func TestValueContainingItselfIsLogged(t *testing.T) {
+	defer debug.SetMaxStack(debug.SetMaxStack(32 << 20)) // a regression fails early
+	m, s, tree := loops()
+	args := []any{m, s, tree, loopHidden{"api", m}, &loopTagged{"api", m}, loopMasked{s}}
+	calls := map[string]func(*Logger, any){
+		"Any":        func(l *Logger, v any) { l.InfoEvent().Any("v", v).Msg("alive") },
+		"WithFields": func(l *Logger, v any) { l.WithFields(map[string]any{"v": v}).Info("alive") },
+		"slog":       func(l *Logger, v any) { slog.New(l.SlogHandler()).Info("alive", "v", v) },
+		"slog With":  func(l *Logger, v any) { slog.New(l.SlogHandler()).With("v", v).Info("alive") },
+		"Info":       func(l *Logger, v any) { l.Info("alive", v) },
+		"Msgs":       func(l *Logger, v any) { l.InfoEvent().Msgs("alive", v) },
+		"Infoln":     func(l *Logger, v any) { l.Infoln("alive", v) },
+		"Print":      func(l *Logger, v any) { l.Print("alive", v) },
+		"Println":    func(l *Logger, v any) { l.Println("alive", v) },
+		"Logln":      func(l *Logger, v any) { l.Logln(LevelInfo, "alive", v) },
+		"PanicEvent": func(l *Logger, v any) {
+			defer func() { _ = recover() }()
+			l.PanicEvent().Msgs("alive", v)
+		},
+	}
+	for name, call := range calls {
+		for _, arg := range args {
+			for _, format := range []Format{FormatConsole, FormatJSON} {
+				buf := &syncBuffer{}
+				call(MustNew(Config{Format: format, Writer: buf}), arg)
+				out := buf.String()
+				if strings.Count(out, "\n") != 1 || !strings.Contains(out, "alive") {
+					t.Errorf("%s of a %T, format %d: %q", name, arg, format, out)
+				}
+				if format == FormatJSON && !json.Valid([]byte(out)) {
+					t.Errorf("%s of a %T: invalid JSON %q", name, arg, out)
+				}
+				if format == FormatConsole && !strings.Contains(out, "!ERROR:") {
+					t.Errorf("%s of a %T does not say that the value is left out: %q", name, arg, out)
+				}
+			}
+		}
+	}
+}
+
+// Only a value that fmt would not finish may be left out. Every other value is
+// handed to fmt here, which ends the test process if the guard missed one.
+func TestFmtRecursesIsExact(t *testing.T) {
+	defer debug.SetMaxStack(debug.SetMaxStack(64 << 20))
+	m, s, tree := loops()
+	shared := []any{1, "x"}
+	view := []any{1, nil}
+	view[1] = view[:1]
+	array := [1]any{}
+	array[0] = array[:]
+	type node struct {
+		Next *node
+		V    any
+	}
+	ring := &node{}
+	ring.Next, ring.V = ring, ring
+	long := []any{nil}
+	last := long
+	for range 3000 {
+		next := []any{nil}
+		last[0] = next
+		last = next
+	}
+	last[0] = long
+	nested := func(depth int) any {
+		var v any
+		for range depth {
+			v = []any{v}
+		}
+		return v
+	}
+	inInterface := any(m)
+	for name, tc := range map[string]struct {
+		v    any
+		want bool
+	}{
+		"nil":                        {nil, false},
+		"scalar":                     {1, false},
+		"string slice":               {[]string{"a"}, false},
+		"nil map":                    {map[string]any(nil), false},
+		"nil slice":                  {[]any(nil), false},
+		"nil struct pointer":         {(*loopHidden)(nil), false},
+		"slice held twice":           {[]any{shared, shared}, false},
+		"map holding a slice twice":  {map[string]any{"a": shared, "b": shared}, false},
+		"shorter view of itself":     {view, false},
+		"pointer ring":               {ring, false},
+		"pointer ring by value":      {*ring, false},
+		"pointer to an interface":    {&inInterface, false},
+		"prints itself":              {loopText{m}, false},
+		"holds one printing itself":  {[]any{loopText{m}}, false},
+		"error holding a loop":       {fmt.Errorf("%w", errLoop{m}), false},
+		"empty tree":                 {loopTree{nil, loopTree{}}, false},
+		"deep":                       {nested(maxFmtDepth), false},
+		"map":                        {m, true},
+		"long way round":             {long, true},
+		"slice":                      {s, true},
+		"tree":                       {tree, true},
+		"array":                      {array, true},
+		"pointer to map":             {&m, true},
+		"unexported field":           {loopHidden{"", m}, true},
+		"pointer to struct":          {&loopTagged{"", m}, true},
+		"inside other values":        {[]any{1, map[string][1]any{"k": {s}}}, true},
+		"unexported printing itself": {struct{ v loopText }{loopText{m}}, true},
+		"too deep":                   {nested(maxFmtDepth + 1), true},
+		"reflect.Value":              {reflect.ValueOf(m), true},
+		"reflect.Value of a pointer": {reflect.ValueOf(&loopHidden{"", m}), true},
+		"zero reflect.Value":         {reflect.Value{}, false},
+		"holds a reflect.Value":      {[]any{reflect.ValueOf(m)}, false},
+	} {
+		if got := fmtRecurses(tc.v); got != tc.want {
+			t.Errorf("%s: fmtRecurses = %v, want %v", name, got, tc.want)
+			continue
+		}
+		if !tc.want {
+			_ = fmt.Sprintf("%v", tc.v)
+		}
+	}
+}
+
+type errLoop struct{ v any }
+
+func (errLoop) Error() string { return "loop" }
+
+// Random graphs of maps, slices and structs find shapes the table does not.
+// The reference answer comes from a walk that remembers nothing and gives up
+// at a depth no graph this small reaches without going round.
+func TestFmtRecursesOnRandomGraphs(t *testing.T) {
+	defer debug.SetMaxStack(debug.SetMaxStack(64 << 20))
+	type holder struct {
+		Open   any
+		hidden any
+	}
+	var endless func(v any, depth int) bool
+	endless = func(v any, depth int) bool {
+		if depth > 40 {
+			return true
+		}
+		switch v := v.(type) {
+		case []any:
+			for _, e := range v {
+				if endless(e, depth+1) {
+					return true
+				}
+			}
+		case map[int]any:
+			for _, e := range v {
+				if endless(e, depth+1) {
+					return true
+				}
+			}
+		case holder:
+			return endless(v.Open, depth+1) || endless(v.hidden, depth+1)
+		}
+		return false
+	}
+	rng := rand.New(rand.NewPCG(1, 2))
+	counts := map[bool]int{}
+	for range 3000 {
+		// the containers exist first, so that edges can lead anywhere
+		nodes := make([]any, 2+rng.IntN(6))
+		for i := range nodes {
+			if rng.IntN(2) == 0 {
+				nodes[i] = make([]any, 1+rng.IntN(2))
+			} else {
+				nodes[i] = map[int]any{}
+			}
+		}
+		edge := func() any {
+			target := nodes[rng.IntN(len(nodes))]
+			switch rng.IntN(6) {
+			case 0:
+				return rng.IntN(100)
+			case 1:
+				return "leaf"
+			case 2:
+				return holder{Open: target}
+			case 3:
+				return holder{hidden: target}
+			case 4:
+				return &holder{Open: target} // printed as an address
+			}
+			return target
+		}
+		for _, n := range nodes {
+			switch n := n.(type) {
+			case []any:
+				for i := range n {
+					n[i] = edge()
+				}
+			case map[int]any:
+				for i := range rng.IntN(3) {
+					n[i] = edge()
+				}
+			}
+		}
+		want := endless(nodes[0], 0)
+		counts[want]++
+		if got := fmtRecurses(nodes[0]); got != want {
+			t.Fatalf("fmtRecurses = %v, want %v", got, want)
+		}
+		if !want {
+			_ = fmt.Sprintf("%v", nodes[0])
+		}
+	}
+	if counts[true] < 300 || counts[false] < 300 {
+		t.Errorf("the graphs are too one-sided to prove much: %v", counts)
+	}
+}
+
+// The guard runs for every argument of a message, so for a type that cannot
+// contain itself it has to be free of allocations.
+func TestFmtRecursesDoesNotAllocate(t *testing.T) {
+	values := []any{1, "s", []string{"a"}, struct{ A, B int }{1, 2}, &loopHidden{}, fmt.Errorf("e"), map[string]int{"a": 1}}
+	if n := testing.AllocsPerRun(100, func() {
+		for _, v := range values {
+			fmtRecurses(v)
+		}
+	}); n > 0 && !raceEnabled {
+		t.Errorf("fmtRecurses allocated %.0f times", n)
+	}
+}

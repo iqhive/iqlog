@@ -10,7 +10,7 @@ const (
 )
 
 var eventPool = sync.Pool{
-	New: func() any { return &Event{timeSecond: invalidTimestampSecond} },
+	New: func() any { return &Event{timePrefix: epochTimePrefix} },
 }
 
 var eventBufferPool = sync.Pool{

@@ -185,7 +185,9 @@ func TestCustomLayoutKeepsNanosecondsWithDefaultClock(t *testing.T) {
 			t.Fatalf("%s: a nanosecond layout selected the fast clock", name)
 		}
 		seen := false
-		for i := 0; i < 1000 && !seen; i++ {
+		// the Windows clock can stand still for 16ms, which 1000 records do
+		// not outlast
+		for start := time.Now(); !seen && time.Since(start) < time.Second; {
 			sb.Reset()
 			l.InfoEvent().Msg("m")
 			// RFC3339Nano drops trailing zeros, so more than six fractional
@@ -194,7 +196,7 @@ func TestCustomLayoutKeepsNanosecondsWithDefaultClock(t *testing.T) {
 			seen = m != nil && len(m[1]) > 6
 		}
 		if !seen {
-			t.Errorf("%s: 1000 records with the nanoseconds layout never carried sub-microsecond digits", name)
+			t.Errorf("%s: a second of records with the nanoseconds layout never carried sub-microsecond digits", name)
 		}
 	}
 }
@@ -257,7 +259,7 @@ func TestJSONTimePrefixCacheAcrossCallerAndUnrepresentableYears(t *testing.T) {
 // and a buffer too small to hold the timestamp, through both the nanosecond
 // entry a time.Time takes and the microsecond entry the fast clock takes.
 func TestDefaultJSONTimestampEncoderMatchesLayout(t *testing.T) {
-	e := &Event{timeSecond: invalidTimestampSecond}
+	e := &Event{timePrefix: epochTimePrefix}
 	for _, tm := range append(append([]time.Time{}, goldenClock...),
 		time.Date(2026, 8, 29, 14, 3, 12, 999, time.UTC),
 		time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -298,7 +300,7 @@ func BenchmarkTimeNow(b *testing.B) {
 }
 
 func BenchmarkDefaultJSONTimestamp(b *testing.B) {
-	e := &Event{timeSecond: invalidTimestampSecond, output: make([]byte, 0, 512)}
+	e := &Event{timePrefix: epochTimePrefix, output: make([]byte, 0, 512)}
 	sec, usec := int64(1787680992), int64(481947)
 	for i := 0; i < b.N; i++ {
 		e.output = e.output[:0]

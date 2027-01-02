@@ -85,7 +85,7 @@ var msgfGoldenCases = []msgfGoldenCase{
 	{name: "v basic", log: func(l *Logger) { l.InfoEvent().Msgf("%v %v %v %v %v", "str", 7, true, false, nil) }},
 	{name: "t bool", log: func(l *Logger) { l.InfoEvent().Msgf("%t %t %v", true, false, true) }},
 	{name: "d all int types", log: func(l *Logger) {
-		l.InfoEvent().Msgf("%d %d %d %d %d %d %d %d %d %d %d", int8(-8), int16(-16), int32(-32), int64(-64), uint(1), uint8(8), uint16(16), uint32(32), uint64(64), math.MaxInt64, math.MinInt64)
+		l.InfoEvent().Msgf("%d %d %d %d %d %d %d %d %d %d %d", int8(-8), int16(-16), int32(-32), int64(-64), uint(1), uint8(8), uint16(16), uint32(32), uint64(64), int64(math.MaxInt64), int64(math.MinInt64))
 	}},
 	{name: "v all int types", log: func(l *Logger) {
 		l.InfoEvent().Msgf("%v %v %v %v %v %v %v %v %v %v %v", int8(-8), int16(-16), int32(-32), int64(-64), uint(1), uint8(8), uint16(16), uint32(32), uint64(math.MaxUint64), 0, -0)

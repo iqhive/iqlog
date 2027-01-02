@@ -2,7 +2,16 @@
 
 package iqlog
 
-import "golang.org/x/sys/windows"
+import (
+	"io"
+
+	"golang.org/x/sys/windows"
+)
+
+// enableConsoleColor prepares a console for the escape sequences that forced
+// colour writes to it, which automatic colour gets from its detection. Any
+// other destination is left alone.
+func enableConsoleColor(w io.Writer) { colorConsole(w) }
 
 // consoleSupportsColor reports whether fd is a console that will interpret
 // ANSI colour sequences. A console handle alone is not enough: a classic

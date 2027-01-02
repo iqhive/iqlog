@@ -1,6 +1,6 @@
 package iqlog
 
-const invalidTimestampSecond int64 = -1 << 63
+import "time"
 
 // Event is a single-use structured log event obtained from a Logger; the
 // zero value is not usable. It is not safe for concurrent use. Msg, Msgs,
@@ -8,8 +8,13 @@ const invalidTimestampSecond int64 = -1 << 63
 // be used afterwards: a later call through it can act on a different event
 // that has since reused the same storage.
 type Event struct {
-	logger   *Logger
-	config   *loggerConfig
+	logger *Logger
+	config *loggerConfig
+	// set is nil unless the logger has destinations. also is the JSON record
+	// that is built along with this one, a console record, when both formats are
+	// wanted.
+	set      *destinationSet
+	also     *Event
 	jsonMode bool
 	output   []byte
 	// prefixLen marks the end of the package-generated console envelope
@@ -33,10 +38,15 @@ type Event struct {
 	//
 	// timePrefix holds `{"time":"` followed by the UTC date-time of
 	// timeSecond, so a record in the same second as the last one copies 28
-	// bytes and formats six microsecond digits. invalidTimestampSecond means
-	// the prefix has never been built.
+	// bytes and formats six microsecond digits. A new Event starts with second
+	// zero and epochTimePrefix.
 	timeSecond int64
 	timePrefix [jsonTimePrefixLen]byte
+	// when and textStart are set if the logger has destinations. A syslog server
+	// gets the time in the header of its line, and a console record from
+	// textStart on, which is after the time.
+	when      time.Time
+	textStart int
 }
 
 func acquireEvent(l *Logger, cfg *loggerConfig) *Event {
@@ -71,6 +81,13 @@ func (e *Event) release(releaseBuffer bool) {
 	}
 	e.logger = nil
 	e.config = nil
+	if e.set != nil {
+		e.set = nil
+		if e.also != nil {
+			e.also.release(true)
+			e.also = nil
+		}
+	}
 	e.jsonMode = false
 	e.output = buf
 	e.prefixLen = 0

@@ -8,6 +8,11 @@ package iqlog
 #include <os/log.h>
 #include <os/object.h>
 
+// The Go constants below repeat these values.
+_Static_assert(OS_LOG_TYPE_DEFAULT == 0x00 && OS_LOG_TYPE_INFO == 0x01 &&
+	OS_LOG_TYPE_DEBUG == 0x02 && OS_LOG_TYPE_ERROR == 0x10 &&
+	OS_LOG_TYPE_FAULT == 0x11, "os_log_type_t differs from iqlog's constants");
+
 static os_log_t iqlog_os_log_create(const char *subsystem, const char *category) {
 	return os_log_create(subsystem, category);
 }
@@ -33,11 +38,11 @@ import (
 // os_log_type_t values from <os/log.h>, mirrored as plain constants for the
 // reason described above.
 const (
-	osLogTypeDefault = 0
-	osLogTypeInfo    = 1
-	osLogTypeDebug   = 2
-	osLogTypeError   = 3
-	osLogTypeFault   = 4
+	osLogTypeDefault = 0x00
+	osLogTypeInfo    = 0x01
+	osLogTypeDebug   = 0x02
+	osLogTypeError   = 0x10
+	osLogTypeFault   = 0x11
 )
 
 func (s nativeSeverity) osLogType() uint8 {
@@ -58,6 +63,7 @@ func (s nativeSeverity) osLogType() uint8 {
 // osLogWriter writes records to Apple's unified logging system (os_log).
 // os_log is safe for concurrent use; mu only guards release racing writes.
 type osLogWriter struct {
+	opener
 	mu     sync.RWMutex
 	handle C.os_log_t
 }
@@ -65,7 +71,7 @@ type osLogWriter struct {
 // prepareNativeLog creates an os_log writer. ApplicationName becomes the
 // os_log subsystem ("iqlog" when empty), so records are filterable with
 // `log stream --predicate 'subsystem == "<ApplicationName>"'`.
-func prepareNativeLog(cfg Config) (nativeLogWriter, error) {
+func prepareNativeLog(cfg Config, ws *writerState) (nativeLogWriter, error) {
 	subsystem := cfg.ApplicationName
 	if subsystem == "" {
 		subsystem = "iqlog"
@@ -79,7 +85,7 @@ func prepareNativeLog(cfg Config) (nativeLogWriter, error) {
 	if handle == nil {
 		return nil, errNativeLogUnavailable
 	}
-	return &osLogWriter{handle: handle}, nil
+	return &osLogWriter{opener: opener{ws}, handle: handle}, nil
 }
 
 // Write implements io.Writer. Records written through it land at the

@@ -5,21 +5,28 @@ remain available as deprecated adapters.
 
 | Historical API | Preferred API |
 | --- | --- |
-| `NewIQLogger(false)` | `New(Config{Format: FormatConsole})` or `MustNew(...)` |
-| `NewIQLogger(true)` | `New(Config{Format: FormatJSON})` or `MustNew(...)` |
+| `NewIQLogger(false)` | `New(Config{IncludeTime: true})` or `MustNew(...)` |
+| `NewIQLogger(true)` | `New(Config{Format: FormatJSON, JSONTimeMode: JSONTimeUTC})` or `MustNew(...)` |
 | `NewGlobalIQLogger()` | `MustNew(Config{IncludeTime: true, CallerDepth: 1})` |
 | `GlobalLogger` | `Default()` / `SetDefault()` |
 | `InfoWith()` | `InfoEvent()` |
 | `Warning(...)` | `Warn(...)` |
 | `SetWriter(w)` | `New(Config{Writer: w})` or `SetConfig` |
 | `SetLevel(level)` | `New(Config{Level: level})` or `SetConfig` |
+| `SetJSONMode(true)` | `New(Config{Format: FormatJSON, JSONTimeMode: JSONTimeUTC})` or `SetJSONTimeMode(JSONTimeUTC)` |
+| `SetJSONMode(false)` | `New(Config{Format: FormatConsole})` or `SetConfig` |
 | `Log(ctx, level, msg)` | `LogContext(ctx, level, msg)` |
 | `LogWithFields(...)` | `WithFields(fields).LogContext(...)` |
 
-The old context-first `Log` and `Logf` signatures are the only common helpers
-that cannot be retained under the same names, because Go has no function
-overloading. All non-conflicting aliases route to the same current
-implementation.
+Three common helpers are not retained under their old names. `Log` and `Logf`
+took a context first, and Go has no function overloading. `SetJSONMode` gave way
+to `SetJSONTimeMode`, which also selects the timestamp. All other aliases route
+to the same current implementation.
+
+JSON records carry a time only when `JSONTimeMode` asks for one.
+`NewIQLogger(true)` does, so its records have a `time` key as they did in v3. Up
+to v1.0.30 they had none. `NewIQLogger` still selects `LevelDebug` when the
+environment variable `IQLOG_DEBUG` is true.
 
 ## Caller attribution
 

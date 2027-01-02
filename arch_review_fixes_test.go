@@ -13,7 +13,7 @@ func TestArchReviewSameWriterReplacementClearsNativeLogFlag(t *testing.T) {
 	l := MustNew(Config{Writer: io.Discard})
 	fake := &fakeNativeWriter{}
 	installFakeNative(l, fake)
-	l.updateConfig(func(cfg *loggerConfig) { cfg.nativeLog = true })
+	markNativeLog(l)
 	if !l.Config().NativeLog {
 		t.Fatal("precondition failed: NativeLog flag not set")
 	}

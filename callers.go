@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"unicode/utf8"
 )
 
 // mainModulePrefix is the main module path with a trailing slash. Function
@@ -55,6 +56,10 @@ func init() {
 	}
 	modulePaths = make(map[string]struct{}, len(info.Deps)+1)
 	addModulePath(info.Main.Path)
+	if info.Main.Path != "" {
+		// the external test package of the module's root package
+		addModulePath(info.Main.Path + "_test")
+	}
 	for _, dep := range info.Deps {
 		addModulePath(dep.Path)
 	}
@@ -89,7 +94,9 @@ func trimRepoPath(name string) string {
 	if mainModulePrefix != "" && strings.HasPrefix(name, mainModulePrefix) {
 		return name[len(mainModulePrefix):]
 	}
-	if mainModuleRootPrefix != "" && strings.HasPrefix(name, mainModuleRootPrefix) {
+	if mainModuleRootPrefix != "" && strings.HasPrefix(name, mainModuleRootPrefix) && strings.IndexByte(name[mainModuleRootTrim:], '/') < 0 {
+		// a slash would make it another module, as example.com/app.js is to
+		// example.com/app
 		return name[mainModuleRootTrim:]
 	}
 	// A package path with a single element ("main", "fmt") is already as
@@ -117,11 +124,13 @@ func trimRepoPath(name string) string {
 }
 
 // codeHostLen returns the length of the code-host prefix name starts with,
-// or zero. Import paths on these hosts always begin host/owner/repository,
-// and CallerPathRelative cuts that base off whichever module the package
-// belongs to, so a major-version suffix or a nested module stays visible:
-// "bitbucket.org/org/tool/v2/sub.F" reads "v2/sub.F". The prefixes are
-// constants so each comparison compiles inline.
+// or zero. Import paths on these hosts begin host/owner/repository, and
+// CallerPathRelative cuts that base off whichever module the package belongs
+// to, so a major-version suffix or a nested module stays visible:
+// "bitbucket.org/org/tool/v2/sub.F" reads "v2/sub.F". A GitLab project in a
+// subgroup keeps its own name, because its path looks the same as that of a
+// nested module. The prefixes are constants so each comparison compiles
+// inline.
 func codeHostLen(name string) int {
 	switch {
 	case strings.HasPrefix(name, "github.com/"):
@@ -231,28 +240,17 @@ func isInternalFrame(name, file string) bool {
 }
 
 // isInfraFrame reports whether a frame belongs to the Go runtime or to the
-// standard library logging front ends that forward to this library. The
-// package path is compared exactly, so a user module whose path merely
-// starts with "log." or "runtime." (such as "log.example.com/x") is still
-// reported as the caller.
+// standard library logging front ends that forward to this library. Every
+// symbol of these packages starts with the package path and a dot, whatever
+// follows it: a function, a method, a closure or an instance of a generic
+// function. None of those contains a slash, but a user module whose path
+// starts with "log." or "runtime." (such as "log.example.com/x") does, and is
+// still reported as the caller.
 func isInfraFrame(name string) bool {
-	// Every infrastructure symbol starts with its package path and a dot.
-	// Application frames, the common case, fail this prefix test at once and
-	// skip the substring searches below, which measured as the larger cost of
-	// resolving a record PC.
-	if !strings.HasPrefix(name, "runtime.") && !strings.HasPrefix(name, "log.") && !strings.HasPrefix(name, "log/slog.") {
-		return false
+	if strings.HasPrefix(name, "log/slog.") {
+		return true
 	}
-	dot := strings.LastIndexByte(name, '.')
-	if dot < 0 {
-		return false
-	}
-	pkg := name[:dot]
-	// Method symbols include the receiver between the package and method.
-	if receiver := strings.Index(pkg, ".("); receiver >= 0 {
-		pkg = pkg[:receiver]
-	}
-	return pkg == "runtime" || pkg == "log" || pkg == "log/slog"
+	return (strings.HasPrefix(name, "runtime.") || strings.HasPrefix(name, "log.")) && strings.IndexByte(name, '/') < 0
 }
 
 // captureCallerScan walks the stack outward from the library and records the
@@ -260,6 +258,9 @@ func isInfraFrame(name string) bool {
 // neither runtime, standard-library logging, nor this library's own source;
 // depth 2 is its caller, and so on. When the stack runs out before that
 // frame is reached nothing is recorded, so a wrong frame is never reported.
+// Nothing is recorded either for a log call that was deferred by itself and
+// that a panic or Goexit is running: the next frame outward is the function
+// that ended, not the one that deferred the call.
 //
 // Frames are resolved with runtime.CallersFrames rather than FuncForPC:
 // FuncForPC heap-allocates a descriptor for every PC inside an inlined
@@ -278,6 +279,9 @@ func captureCallerScan(callerDepth int, mode CallerPathMode, data *callerData) {
 	remaining := callerDepth
 	for {
 		frame, more := frames.Next()
+		if remaining == callerDepth && (frame.Function == "runtime.gopanic" || frame.Function == "runtime.Goexit") {
+			return
+		}
 		if frame.PC != 0 && !isInfraFrame(frame.Function) && !isInternalFrame(frame.Function, frame.File) {
 			remaining--
 			if remaining == 0 {
@@ -320,6 +324,12 @@ func captureCallerPC(pc uintptr, callerDepth int, mode CallerPathMode, data *cal
 	}
 	name := fn.Name()
 	file, line := fn.FileLine(lookup)
+	if strings.HasPrefix(name, "runtime.") && isInfraFrame(name) {
+		// A go statement, or a panic or Goexit that runs a deferred call. No
+		// application function made the call, and the live stack may hold
+		// only the handlers the record went through.
+		return
+	}
 	if isInfraFrame(name) || isInternalFrame(name, file) {
 		// The answer depends on the live stack, not on pc alone, so it is
 		// found afresh every time and never remembered.
@@ -333,6 +343,18 @@ func captureCallerPC(pc uintptr, callerDepth int, mode CallerPathMode, data *cal
 	data.pcFileLen = data.callerFileLen
 }
 
+// clip returns the start of s that fits in limit bytes and does not end
+// inside a character.
+func clip(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
+}
+
 // set stores the function name and "base:line" without allocating.
 // Both are truncated to callerDataMaxLen. The line number is what makes the
 // file reference useful, so an overlong basename is cut to make room for the
@@ -340,7 +362,7 @@ func captureCallerPC(pc uintptr, callerDepth int, mode CallerPathMode, data *cal
 func (data *callerData) set(name, file string, line int) {
 	// the buffers are about to hold something other than a remembered PC
 	data.pc = 0
-	data.callerFuncLen = uint(copy(data.callerFunc[:], name))
+	data.callerFuncLen = uint(copy(data.callerFunc[:], clip(name, callerDataMaxLen)))
 	if index := strings.LastIndexByte(file, '/'); index >= 0 {
 		file = file[index+1:]
 	}
@@ -366,10 +388,7 @@ func (data *callerData) set(name, file string, line int) {
 		digits[n] = '-'
 	}
 	suffix := digits[n:]
-	if limit := callerDataMaxLen - 1 - len(suffix); len(file) > limit {
-		file = file[:limit]
-	}
-	n = copy(data.callerFile[:], file)
+	n = copy(data.callerFile[:], clip(file, callerDataMaxLen-1-len(suffix)))
 	data.callerFile[n] = ':'
 	n++
 	n += copy(data.callerFile[n:], suffix)

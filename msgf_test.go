@@ -37,8 +37,8 @@ func TestAppendSimpleFormatMatchesFmt(t *testing.T) {
 		{"%s", []any{""}, true},
 		{"%s", []any{"quote \" backslash \\ newline \n \xff"}, true},
 		{"%v %v %v %v", []any{"s", 7, true, false}, true},
-		{"%d %d %d %d %d %d %d %d %d %d", []any{int8(-8), int16(-16), int32(-32), int64(-64), uint(1), uint8(8), uint16(16), uint32(32), uint64(math.MaxUint64), math.MinInt64}, true},
-		{"%v %v %v %v %v %v %v %v %v %v", []any{int8(-8), int16(-16), int32(-32), int64(-64), uint(1), uint8(8), uint16(16), uint32(32), uint64(math.MaxUint64), math.MaxInt64}, true},
+		{"%d %d %d %d %d %d %d %d %d %d", []any{int8(-8), int16(-16), int32(-32), int64(-64), uint(1), uint8(8), uint16(16), uint32(32), uint64(math.MaxUint64), math.MinInt}, true},
+		{"%v %v %v %v %v %v %v %v %v %v", []any{int8(-8), int16(-16), int32(-32), int64(-64), uint(1), uint8(8), uint16(16), uint32(32), uint64(math.MaxUint64), math.MaxInt}, true},
 		{"%t %t", []any{true, false}, true},
 		{"héllo %s 日本", []any{"wörld"}, true},
 
@@ -104,7 +104,7 @@ func TestAppendSimpleFormatMatchesFmt(t *testing.T) {
 // they take.
 func TestAppendFormattedMatchesFmtRandom(t *testing.T) {
 	tokens := []string{"lit ", "%d", "%s", "%v", "%t", "%%", "%5d", "%x", "%", "%.2f", "%q", "%[1]d", " ", "é", "\"", "\n"}
-	argPool := []any{0, -1, 42, math.MinInt64, int8(-3), uint8(200), uint64(math.MaxUint64), int32(7), "", "s", "with \"quote\"", "\xff", true, false, nil, 1.5, float32(2.5), []byte("b"), simpleFormatStringer(1), simpleFormatNamedInt(2), simpleFormatNamedStr("n"), errors.New("e"), time.Second, []int{1, 2}}
+	argPool := []any{0, -1, 42, math.MinInt, int8(-3), uint8(200), uint64(math.MaxUint64), int32(7), "", "s", "with \"quote\"", "\xff", true, false, nil, 1.5, float32(2.5), []byte("b"), simpleFormatStringer(1), simpleFormatNamedInt(2), simpleFormatNamedStr("n"), errors.New("e"), time.Second, []int{1, 2}}
 	r := rand.New(rand.NewSource(1))
 	for i := 0; i < 20000; i++ {
 		format := ""

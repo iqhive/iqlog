@@ -14,6 +14,7 @@ func main() {
 
 	consoleLog := iqlog.MustNew(iqlog.Config{
 		Writer:      os.Stdout,
+		Level:       iqlog.LevelDebug,
 		Color:       true,
 		IncludeTime: false,
 	})
@@ -32,6 +33,7 @@ func main() {
 	jsonLog := iqlog.MustNew(iqlog.Config{
 		Format: iqlog.FormatJSON,
 		Writer: os.Stdout,
+		Level:  iqlog.LevelDebug,
 	})
 	jsonLog.DebugEvent().Str("cache", "warm").Msg("cache probe")
 	jsonLog.InfoEvent().Int("port", 8080).Msg("listening")

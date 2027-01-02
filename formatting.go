@@ -67,16 +67,6 @@ const (
 	swarHi = 0x8080808080808080
 )
 
-// consoleEscapeLen reports how many bytes at b[i] must not reach a terminal
-// verbatim, or 0 when the byte can be copied through.
-//
-// Two things qualify. The C0 range covers CR and LF (used to forge extra log
-// lines) as well as ESC and backspace (used to rewrite what the reader sees);
-// DEL goes with them. Tab is left alone: it is common in logged values and
-// cannot forge a line or drive the terminal. The C1 range U+0080-U+009F is
-// the other half of the same threat -- U+009B is CSI, which a terminal
-// honouring C1 treats exactly like "ESC [" -- and in valid UTF-8 it can only
-// be written as 0xC2 followed by 0x80-0x9F, so the pair is matched directly.
 // inWellFormedUTF8 reports whether b[i] (a byte in 0x80-0x9F) is a
 // continuation byte of a well-formed UTF-8 sequence. The candidate lead
 // byte at most 3 positions back is decoded with utf8.DecodeRune, which
@@ -106,6 +96,17 @@ func inWellFormedUTF8(b []byte, i int) bool {
 	return false
 }
 
+// consoleEscapeLen reports how many bytes at b[i] must not reach a terminal
+// verbatim, or 0 when the byte can be copied through.
+//
+// Two things qualify. The C0 range covers CR and LF (used to forge extra log
+// lines) as well as ESC and backspace (used to rewrite what the reader sees);
+// DEL goes with them. Tab is left alone: it is common in logged values and
+// cannot forge a line or drive the terminal. The C1 range U+0080-U+009F is
+// the other half of the same threat -- U+009B is CSI, which a terminal
+// honouring C1 treats exactly like "ESC [" -- and in valid UTF-8 it can only
+// be written as 0xC2 followed by 0x80-0x9F, so the pair is matched directly.
+//
 // A bare 0x80-0x9F byte is not valid UTF-8, but a terminal honouring C1
 // decodes it as C1 anyway, so it is escaped like any other control byte --
 // unless inWellFormedUTF8 shows it is a continuation byte of real text, in

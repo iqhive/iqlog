@@ -111,7 +111,7 @@ func slogGoldenCases() []slogGoldenCase {
 		{name: "all kinds", cfg: Config{Format: FormatJSON}, log: func(lg *slog.Logger) {
 			lg.LogAttrs(ctx, slog.LevelInfo, "kinds",
 				slog.String("str", "va\"l\nue\x00\xff"),
-				slog.Int64("i64", -2), slog.Int("min", math.MinInt64), slog.Uint64("u64", math.MaxUint64),
+				slog.Int64("i64", -2), slog.Int64("min", math.MinInt64), slog.Uint64("u64", math.MaxUint64),
 				slog.Float64("f64", 2.5), slog.Float64("big", 1e21), slog.Float64("small", 1e-7), slog.Float64("neg0", math.Copysign(0, -1)), slog.Float64("nan", math.NaN()), slog.Float64("inf", math.Inf(-1)),
 				slog.Bool("ok", true), slog.Bool("no", false),
 				slog.Duration("duration", time.Second+2*time.Millisecond), slog.Duration("zero", 0),

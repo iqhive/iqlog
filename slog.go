@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -41,7 +42,8 @@ var _ slog.Handler = (*slogHandler)(nil)
 //     Caller output never includes frames
 //     from iqlog or its legacy package family. A call site's resolved caller
 //     is remembered on the pooled event, so a hot call site pays for the
-//     symbol lookup once rather than on every record.
+//     symbol lookup once rather than on every record. That lookup allocates
+//     for a call site inside an inlined or generic function.
 //   - LogValuer values are resolved, in WithAttrs as well as in records.
 //     Attributes with an empty key and an empty value are dropped.
 //
@@ -49,6 +51,11 @@ var _ slog.Handler = (*slogHandler)(nil)
 // record. Handle does not allocate for records made of typed attributes; the
 // remaining cost is slog's own record construction. Application hot paths
 // should still call the typed event methods directly.
+//
+// WithAttrs reads the values it is given, and records do not read them again.
+// The exception is a JSON logger that is switched to the console, or given a
+// console destination: its first console record does, so a map given to With
+// must not change before that.
 //
 // Handle returns nil after a closed logger, and returns the event's build
 // error when an attribute carried invalid raw JSON.
@@ -80,14 +87,55 @@ type slogHandler struct {
 	// scan covers only the attribute name per record.
 	prefix       string
 	prefixEscape bool
-	// preJSON and preConsole hold the attributes added with WithAttrs,
-	// encoded once in each format so Handle appends them with one copy. Each
-	// WithAttrs builds fresh slices, so handlers never share spare capacity.
-	preJSON    []byte
-	preConsole []byte
-	// preErr is the first build error met while pre-encoding; Handle reports
-	// it when the record itself was clean.
-	preErr error
+	// pre holds the attributes added with WithAttrs, nil without any.
+	pre *slogPre
+}
+
+// slogPre holds the attributes of one WithAttrs call, which follow those of
+// parent, and their encoding, which Handle appends with one copy.
+//
+// WithAttrs encodes the formats that the logger and its destinations write. One
+// that none of them writes yet waits until a record needs it, except that a
+// console logger encodes a value that can change as JSON straight away: many
+// packages call With before main installs a JSON logger, and by the first
+// record the value may be changing. The reverse is not done, because encoding
+// for the console reads unexported fields, which a program that logs JSON may
+// guard with a lock that iqlog knows nothing of.
+type slogPre struct {
+	parent       *slogPre
+	prefix       string
+	prefixEscape bool
+	attrs        []slog.Attr
+	encoded      [2]atomic.Pointer[slogEncoded] // indexed by Format
+}
+
+// slogEncoded is immutable. err is the first build error met while encoding;
+// Handle reports it when the record itself was clean.
+type slogEncoded struct {
+	text []byte
+	err  error
+}
+
+func (p *slogPre) in(format Format, l *Logger, cfg *loggerConfig) *slogEncoded {
+	if done := p.encoded[format].Load(); done != nil {
+		return done
+	}
+	return p.encode(format, l, cfg)
+}
+
+func (p *slogPre) encode(format Format, l *Logger, cfg *loggerConfig) *slogEncoded {
+	var before slogEncoded
+	if p.parent != nil {
+		before = *p.parent.in(format, l, cfg)
+	}
+	text, err := preEncodeSlogAttrs(l, cfg, format == FormatJSON, before.text, p.prefix, p.prefixEscape, p.attrs)
+	if before.err != nil {
+		err = before.err
+	}
+	// of two records that get here at once, one stores its result and both
+	// use it
+	p.encoded[format].CompareAndSwap(nil, &slogEncoded{text: text, err: err})
+	return p.encoded[format].Load()
 }
 
 func (h *slogHandler) logger() *Logger {
@@ -146,16 +194,32 @@ func (h *slogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	l := h.logger()
 	cfg := l.config.Load()
 	c := *h
-	var err error
-	c.preJSON, err = preEncodeSlogAttrs(l, cfg, true, h.preJSON, h.prefix, h.prefixEscape, attrs)
-	if err != nil && c.preErr == nil {
-		c.preErr = err
+	c.pre = &slogPre{parent: h.pre, prefix: h.prefix, prefixEscape: h.prefixEscape, attrs: attrs}
+	c.pre.encode(cfg.format, l, cfg)
+	set, other := l.writer.destinations.Load(), FormatJSON
+	if cfg.format == FormatJSON {
+		other = FormatConsole
 	}
-	c.preConsole, err = preEncodeSlogAttrs(l, cfg, false, h.preConsole, h.prefix, h.prefixEscape, attrs)
-	if err != nil && c.preErr == nil {
-		c.preErr = err
+	if set.uses(other) || cfg.format == FormatConsole && slogAttrsCanChange(attrs) {
+		c.pre.encode(other, l, cfg)
 	}
 	return &c
+}
+
+// slogAttrsCanChange reports whether attrs hold a value that can be changed
+// after With was given it, such as a map. The basic kinds are copies.
+func slogAttrsCanChange(attrs []slog.Attr) bool {
+	for _, a := range attrs {
+		switch a.Value.Kind() {
+		case slog.KindAny, slog.KindLogValuer:
+			return true
+		case slog.KindGroup:
+			if slogAttrsCanChange(a.Value.Group()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // preEncodeSlogAttrs encodes attrs in one format through a scratch event
@@ -193,12 +257,19 @@ func (h *slogHandler) Handle(ctx context.Context, r slog.Record) error {
 	if e == nil {
 		return nil
 	}
-	if e.jsonMode {
-		if len(h.preJSON) != 0 {
-			e.output = append(e.output, h.preJSON...)
+	var preErr error
+	if h.pre != nil {
+		// with destinations, not every record is in the logger's own format
+		format := FormatConsole
+		if e.jsonMode {
+			format = FormatJSON
 		}
-	} else if len(h.preConsole) != 0 {
-		e.output = append(e.output, h.preConsole...)
+		pre := h.pre.in(format, l, e.config)
+		e.output = append(e.output, pre.text...)
+		preErr = pre.err
+		if e.also != nil {
+			e.also.output = append(e.also.output, h.pre.in(FormatJSON, l, e.config).text...)
+		}
 	}
 	// Captured as values so the inlined closure does not reload them from
 	// the handler on every attribute.
@@ -218,7 +289,7 @@ func (h *slogHandler) Handle(ctx context.Context, r slog.Record) error {
 		e.writeFinalConsole(r.Message)
 	}
 	if err == nil {
-		err = h.preErr
+		err = preErr
 	}
 	return err
 }
@@ -274,6 +345,9 @@ func writeSlogAttr(e *Event, prefix string, prefixEscape bool, a slog.Attr) {
 	}
 	out := e.output
 	if !e.jsonMode {
+		if e.also != nil {
+			writeSlogAttr(e.also, prefix, prefixEscape, slog.Attr{Key: a.Key, Value: v})
+		}
 		out = append(out, prefix...)
 		out = append(out, name...)
 		e.output = append(out, '=')
@@ -361,11 +435,14 @@ func appendSlogAny(e *Event, key string, v any) {
 		if isNilPointer(value) {
 			e.appendGenericValue(v)
 		} else {
-			e.appendSlogString(value.Error())
+			e.appendSlogString(errorText(value))
 		}
 	case json.RawMessage:
-		value = e.checkRawJSON(key, value)
-		e.output = append(e.output, value...)
+		if value == nil {
+			e.output = append(e.output, "null"...) // as encoding/json writes it
+		} else {
+			e.appendRawJSON(key, value)
+		}
 		e.endSlogValue()
 	case []byte:
 		if e.jsonMode {

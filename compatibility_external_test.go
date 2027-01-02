@@ -3,9 +3,13 @@ package iqlog_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/iqhive/iqlog"
 )
@@ -80,8 +84,17 @@ func TestLegacyCompatibilityAdapters(t *testing.T) {
 	logger.LogFWithFields(context.Background(), iqlog.LevelInfo, nil, "formatted=%d", 5)
 	iqlog.Flush()
 
-	if buf.Len() == 0 {
-		t.Fatal("legacy adapters produced no output")
+	var records []string
+	for line := range strings.Lines(buf.String()) {
+		_, record, _ := strings.Cut(line, "] ") // after the timestamp
+		records = append(records, strings.TrimSuffix(record, "\n"))
+	}
+	want := []string{
+		"WARN warning", "WARN warning=2", "WARN warning 3", "INFO key=value event",
+		"WARN method event", "INFO field=4 fields", "INFO formatted=5",
+	}
+	if !slices.Equal(records, want) {
+		t.Fatalf("legacy adapters wrote %q, want %q", records, want)
 	}
 	if iqlog.GetWriter() != buf {
 		t.Fatal("legacy writer adapter returned wrong writer")
@@ -102,5 +115,22 @@ func TestLegacyConfigurationAdapters(t *testing.T) {
 	logger.SetNewLine(false)
 	if iqlog.LevelPrint != iqlog.LevelInfo {
 		t.Fatal("LevelPrint alias changed")
+	}
+}
+
+// The JSON records of v3's NewIQLogger had a time key.
+func TestNewIQLoggerJSONHasTime(t *testing.T) {
+	var buf bytes.Buffer
+	logger := iqlog.NewIQLogger(true)
+	if err := logger.SetWriter(&buf); err != nil {
+		t.Fatal(err)
+	}
+	logger.Info("m")
+	var record struct{ Time time.Time }
+	if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+		t.Fatalf("%v in %q", err, buf.String())
+	}
+	if age := time.Since(record.Time); age < -time.Minute || age > time.Minute {
+		t.Errorf("time is %v off in %q", age, buf.String())
 	}
 }

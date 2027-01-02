@@ -15,7 +15,7 @@ console and newline-delimited JSON output, optional caller and context fields,
 and synchronous or buffered writers. The common disabled and typed structured
 paths are designed to remain allocation-free.
 
-> Requires Go 1.25 or newer.
+> Requires Go 1.27 or newer.
 
 ## Contents
 
@@ -40,7 +40,8 @@ Writing records
 Connecting other code and destinations
 
 - [Integrations](#integrations): [log/slog](#logslog),
-  [Native System Logs](#native-system-logs), [Syslog](#syslog)
+  [Native System Logs](#native-system-logs), [Syslog](#syslog),
+  [Several Destinations](#several-destinations)
 - [Writer Modes](#writer-modes)
 - [Flush, Errors, And Shutdown](#flush-errors-and-shutdown)
 
@@ -66,6 +67,8 @@ Guarantees and operations
   pass them where they are needed.
 - **Flexible delivery:** write synchronously, queue records asynchronously, and
   choose whether a full queue blocks, drops, or falls back to a direct write.
+- **Several outputs at once:** send the same records to writers and syslog
+  servers as well, each with its own format, level, and queue.
 - **Production lifecycle:** flush accepted records, observe dropped records and
   writer errors, and close background workers cleanly.
 - **Standard-library interop:** a `log/slog` handler routes libraries, and the
@@ -152,6 +155,7 @@ if err != nil {
 | `DisableColor` | Disable forced and automatic color | `false` |
 | `ApplicationName` | Application metadata, including syslog and native log setup | Empty |
 | `SyslogHost` | Select syslog output | Empty |
+| `Destinations` | Writers and syslog servers that get records as well, each with its own format and level | None |
 | `NativeLog` | Route output to the platform system log (os_log / Event Log) | `false` |
 | `ContextExtractor` | Convert context values to fields | Disabled |
 | `WriterMode` | Sync, async, or ring compatibility mode | `WriterSync` |
@@ -164,12 +168,26 @@ Prefer constructing a complete `Config` over applying setters one by one. A
 complete value makes dependencies explicit and installs a coherent immutable
 configuration snapshot. `Config()` returns a copy of the current configuration;
 `SetConfig` replaces it and transitions the writer lifecycle safely.
-`GetWriter` returns the active writer (the async wrapper in async modes) while
-`Config().Writer` returns the configured inner writer, so do not feed
-`GetWriter()` back into `SetConfig` or `SetWriter`: that would nest an async
-writer inside another. Reconfiguration publishes the new writer before the new
-format snapshot, so a lock-free reader can briefly observe the new writer with
-the old format; that window is acknowledged and benign.
+`GetWriter` returns the active writer, which is the logger's queue in the async
+modes, while `Config().Writer` returns the destination behind it. You can pass
+either back to `SetConfig` or `SetWriter`: a logger never queues behind its own
+queue. Do not wrap the queue in a writer of your own, though. After
+`SetWriter(io.MultiWriter(log.GetWriter(), extra))` on an async logger, the next
+record waits forever for a lock it already holds. To add an output, add a
+[destination](#several-destinations), which also works next to `SyslogHost` and
+`NativeLog`:
+
+```go
+cfg := log.Config()
+cfg.Destinations = append(cfg.Destinations, iqlog.Destination{Writer: extra})
+if err := log.SetConfig(cfg); err != nil {
+	return err
+}
+```
+
+Reconfiguration publishes the new writer before the new format snapshot, so a
+lock-free reader can briefly observe the new writer with the old format; that
+window is acknowledged and benign.
 
 Each field is explained in the section that covers its feature; the
 [table of contents](#contents) lists them in the order they usually matter.
@@ -281,7 +299,7 @@ if err != nil {
 }
 
 log := iqlog.MustNew(iqlog.Config{Level: level})
-log.Log(level, "configured logging")
+log.Logf(iqlog.LevelInfo, "minimum level is %s", level)
 ```
 
 `Print`, `Printf`, and `Println` log at info level. `ParseLevel` accepts `trace`,
@@ -318,7 +336,8 @@ even when their record is filtered by the configured level.
 
 Flushing before a panic or exit can block while the asynchronous queue drains.
 Under `OverflowBlock` against a stalled destination, that wait is not bounded by
-a timeout.
+a timeout. For the outputs in [`Destinations`](#several-destinations), it ends
+after 5 seconds at the latest.
 
 Inject an exit function in tests rather than terminating the test process:
 
@@ -424,7 +443,9 @@ UTF-8 are replaced with U+FFFD so records stay parseable by strict JSON readers.
 ## Persistent Fields
 
 `WithFields`, `WithError`, and `WithContext` return logger copies. The copies
-share the original writer lifecycle and immutable configuration snapshot.
+share the original writer lifecycle and start from its configuration snapshot.
+Replacing the writer through any of them moves them all; any other setting you
+change later, such as the level, applies only to the logger you change it on.
 
 ```go
 serviceLog := log.WithFields(map[string]any{
@@ -523,7 +544,9 @@ Set `CallerDepth` to include function and file information. `CallerDepth = N`
 reports the N-th frame at or above the library boundary; `N=1` is the direct
 caller of the logging entry point. If fewer than N frames exist, no caller is
 emitted. The bounded scan examines at most 32 frames, so a caller deeper than
-that window is also reported as absent. Caller lookup is disabled by default
+that window is also reported as absent. A log call that is itself the operand
+of a `go` statement, or of a `defer` that a panic runs, has no calling
+function, so its record names none. Caller lookup is disabled by default
 because it has a cost.
 
 ```go
@@ -554,9 +577,11 @@ file is always the base name and line.
 `CallerPathRelative` cuts host, owner, and repository off a package on
 `github.com`, `bitbucket.org`, or `gitlab.com`, so
 `bitbucket.org/org/tool/v2/sub.F` reads `v2/sub.F`, and a function in the
-repository's root package keeps its package name, `repo.Run`. A module hosted
-elsewhere, such as `go.uber.org/zap`, loses its module path as recorded in the
-binary's build information. Standard-library functions are left unchanged.
+repository's root package keeps its package name, `repo.Run`. A GitLab project
+in a subgroup keeps its own name too: `gitlab.com/group/team/tool/sub.F` reads
+`tool/sub.F`. A module hosted elsewhere, such as `go.uber.org/zap`, loses its
+module path as recorded in the binary's build information. Standard-library
+functions are left unchanged.
 `CallerPathShort` keeps only the package's own name, whatever the host or
 module. `CallerPathFile` drops the function entirely, and JSON records omit the
 `func` key. Explicit callers passed to `EventAt` are reported as given, except
@@ -600,7 +625,8 @@ log := iqlog.MustNew(iqlog.Config{
 ```
 
 `DisableColor` wins when both fields are true. Redirected output is not colored
-unless `Color` is forced.
+unless `Color` is forced. That is for the logger's own output: a writer in
+[`Destinations`](#several-destinations) is coloured only if it is a terminal.
 
 Console timestamps are opt-in through `IncludeTime`. `TimestampLayout` accepts a
 normal Go time layout or one of these convenience names:
@@ -739,16 +765,21 @@ Behaviour worth knowing:
   raw JSON. `slog.Logger` discards it; call `Handle` directly to see it.
 - Attributes with an empty key and an empty value are dropped, as
   `slog.JSONHandler` does. An empty key with a value is emitted.
+- `With` reads the values it is given, so every record shows them as they were
+  then. The exception is a JSON logger that is switched to the console, or gets
+  a console destination: its first console record reads them again, so do not
+  change a map given to `With` before that.
 
 The handler adds no allocations of its own for typed records that carry a
-program counter, including caller capture from that counter. Zero-PC fallback
-uses a live-stack scan only when caller capture is enabled. A record made of typed
-attributes through the handler costs a few times a native typed event, and
-most of that is slog's own record construction and program-counter capture,
-which every handler pays. The `SlogHandler` benchmarks in [`bench/`](bench/)
-compare it with the standard library, zerolog, and phuslu handlers on
-equivalent payloads. Keep application hot paths on `InfoEvent()` and reserve
-the handler for code you do not control.
+program counter. Capturing the caller from that counter adds none either,
+except inside an inlined or generic function, where it allocates each time the
+call site changes. Zero-PC fallback uses a live-stack scan only when caller
+capture is enabled. A record made of typed attributes through the handler costs
+a few times a native typed event, and most of that is slog's own record
+construction and program-counter capture, which every handler pays. The
+`SlogHandler` benchmarks in [`bench/`](bench/) compare it with the standard
+library, zerolog, and phuslu handlers on equivalent payloads. Keep application
+hot paths on `InfoEvent()` and reserve the handler for code you do not control.
 
 ### Native System Logs
 
@@ -792,6 +823,9 @@ RFC 3164-unsafe bytes (space, `[`, `]`, `:`, `<`, `>`) replaced by `_`.
 UDP syslog is unauthenticated plaintext: records cross the network in clear
 text and are spoofable. There is no TLS option.
 
+For syslog over TCP, for more than one server, or on Windows, use
+[`Destinations`](#several-destinations).
+
 ```go
 log := iqlog.MustNew(iqlog.Config{
 	ApplicationName: "myapp",
@@ -799,15 +833,122 @@ log := iqlog.MustNew(iqlog.Config{
 })
 ```
 
+The connection keeps the tag it was dialled with. After `SetApplicationName`,
+call `SetConfig(log.Config())` to dial again under the new name. `SetSyslogHost`
+does so too, but like `SetWriter` it leaves the logger in `WriterSync` mode.
+
 The connection is dialled by the logger, so it is closed when the writer is
 replaced or the logger is closed. `NativeLog` takes precedence over
 `SyslogHost` when both are set. On Windows, `SyslogHost` falls back to
 standard error.
 
+### Several Destinations
+
+`Destinations` sends records to more outputs, next to the one that `Writer`,
+`SyslogHost`, or `NativeLog` selects. Each is a writer or a syslog server, and
+has its own format and level:
+
+```go
+log := iqlog.MustNew(iqlog.Config{
+	ApplicationName: "myapp",
+	Writer:          os.Stdout,
+	IncludeTime:     true,
+	JSONTimeMode:    iqlog.JSONTimeUTC,
+	Destinations: []iqlog.Destination{
+		{Writer: file, Format: iqlog.FormatJSON, Level: iqlog.LevelDebug},
+		{Address: "tcp://logs.internal:601", Level: iqlog.LevelWarn},
+	},
+})
+defer file.Close() // The application owns the file.
+defer log.Close()  // The logger owns the connection to the server.
+
+log.Debug("cache is cold")
+log.WarnEvent().Int("free_mb", 512).Msg("disk almost full")
+```
+
+Standard output shows the warning, the file gets both records, and the server
+gets the warning as a syslog line:
+
+```text
+[2027-01-31T09:30:00.123456] WARN free_mb=512 disk almost full
+```
+
+```json
+{"time":"2027-01-30T20:30:00.123401Z","level":"DEBUG","message":"cache is cold"}
+{"time":"2027-01-30T20:30:00.123456Z","level":"WARN","free_mb":512,"message":"disk almost full"}
+```
+
+```text
+<28>2027-01-31T09:30:00.123+13:00 web-1 myapp[42]: WARN free_mb=512 disk almost full
+```
+
+| Field of `Destination` | Purpose | Zero-value behaviour |
+| --- | --- | --- |
+| `Writer` | Any `io.Writer` | Set this or `Address` |
+| `Address` | Syslog server: `tcp://host:port` or `udp://host:port` | Set this or `Writer` |
+| `Format` | Console or JSON encoding | `FormatConsole`, also when the logger writes JSON |
+| `Level` | Minimum level, which can be below the logger's | The logger's level |
+| `BufferSize` | Number of queued records | `1000` for a writer, `10000` for a server |
+| `OverflowPolicy` | What a writer's full queue does: block or drop | `OverflowBlock`, for about a second at most |
+| `Hostname`, `Program`, `Facility` | Header of the lines for a server | The system's name, `ApplicationName`, daemon |
+
+What a record contains is set once in `Config` for all outputs: `IncludeTime`
+and `TimestampLayout` for console records, `JSONTimeMode` for JSON, and
+`CallerDepth` for both. The time and the caller are looked up once per record,
+and the record is encoded once per format.
+
+Each destination has its own queue and goroutine, so one that is slow, fails, or
+hangs does not affect the others until its queue is full. What happens then
+depends on the kind:
+
+- **Writers:** a log call waits for room, for about a second at most, however
+  many queues are full. A destination that has no room by then counts as stuck.
+  Until half of its queue is free again, log calls no longer wait for it, and
+  records that do not fit are dropped and counted. Under `OverflowDrop`, only
+  `Fatal` and `Panic` records wait.
+- **Syslog servers:** a log call never waits. Lines that do not fit are dropped
+  and counted. The queue of a server takes 16 MiB of memory at most.
+
+A server gets one line per record, without colour, and without a console
+timestamp, because the record's time is in the header. Line breaks in a record
+are escaped. A line longer than 64 KiB, or 8 KiB over UDP, is cut and ends in
+`[cut]`.
+
+The logger tries every 5 seconds to connect to a server that is away. On Linux,
+a line sent over TCP stays in the queue until the server's system has confirmed
+it, and is sent again after a lost connection, so it can arrive twice. Lines
+that the server had received but not read when it stopped are lost, because
+syslog has no answer for them. Other systems only know that they have sent a
+line. Problems with a server are written to the logger's own output as warnings,
+at most once a minute.
+
+`Flush` waits up to 5 seconds for the writers, and not for servers. `Close` and
+`Fatal` wait up to 5 seconds for all destinations together. `Panic` does not wait
+for a server, because the program may recover. Errors from `Flush` and `Close`
+say which destination they are about, such as `Destinations[1]` for the second
+one, and `DestinationStats` has the counts:
+
+```go
+for i, d := range log.DestinationStats() {
+	fmt.Println(i, d.Address, d.Connected, d.Waiting, d.Sent, d.Dropped)
+}
+```
+
+`SetConfig` replaces the destinations. Those with the same settings keep their
+queue and connection, and it waits up to 5 seconds for what the others have
+queued. A writer that is used twice, by two destinations or by a destination and
+the logger itself, has to be safe for concurrent use, as an `*os.File` is. So
+does one that `SetConfig` moves from one of these uses to the other.
+
+As with `SyslogHost`, what goes to a server is unauthenticated plaintext. Use it
+in a trusted network only.
+
 ## Writer Modes
 
-The default `WriterSync` mode formats and writes on the calling goroutine. It is
-the simplest choice and preserves immediate writer errors.
+The writer mode is for the logger's own output, because the outputs in
+[`Destinations`](#several-destinations) always have a queue. The default
+`WriterSync` mode formats and writes on the calling goroutine. It is the simplest
+choice and preserves immediate writer errors.
 
 For slower destinations, queue complete records with `WriterAsync`:
 
@@ -822,7 +963,8 @@ log := iqlog.MustNew(iqlog.Config{
 defer log.Close()
 ```
 
-`BufferSize` is a record count and defaults to 1000 when zero.
+`BufferSize` is a record count. It defaults to 1000 when zero and can be at most
+16,777,216.
 
 ### Overflow Policies
 
@@ -854,7 +996,7 @@ By default, synchronous writes are serialized so an ordinary `io.Writer` does
 not receive concurrent calls. Set `ConcurrentWriter` only when the destination
 explicitly supports concurrent writes.
 
-![iqlog: an eight-slot asynchronous log queue demonstrates block, drop, and synchronous fallback overflow policies](docs/async_queue.gif)
+![iqlog: a three-slot asynchronous log queue demonstrates block, drop, and synchronous fallback overflow policies](docs/async_queue.gif)
 
 <!-- VCR: ASYNC_QUEUE
 Render brief: "Buffer Under Pressure"
@@ -867,7 +1009,7 @@ Canvas and timing:
 
 Layout:
 - Left: producers `G1`, `G2`, and `G3`, each emitting numbered record capsules.
-- Center: an eight-slot horizontal queue labeled `BUFFER SIZE = 8`.
+- Center: a three-slot horizontal queue labeled `BUFFER SIZE = 3`.
 - Right: a deliberately slow writer represented by a tape head consuming one
   capsule at a time. Below it, counters for `ACCEPTED`, `WRITTEN`, and `DROPPED`.
 
@@ -892,14 +1034,16 @@ Storyboard:
 Accuracy constraints:
 - Do not depict `WriterRing` as lock-free or as a circular overwrite buffer.
 - `OverflowSync` must not visually overtake already accepted queued records.
-- Suggested alt text: "An eight-slot asynchronous log queue demonstrates block,
+- Suggested alt text: "A three-slot asynchronous log queue demonstrates block,
   drop, and synchronous fallback overflow policies."
 -->
 
 ## Flush, Errors, And Shutdown
 
-`Flush` waits until all accepted queued records have been processed. It returns
-writer and overflow errors accumulated since the previous flush:
+`Flush` waits until all accepted queued records have been processed. For the
+writers in [`Destinations`](#several-destinations) it waits up to 5 seconds, and
+for syslog servers not at all. It returns writer and overflow errors accumulated
+since the previous flush:
 
 ```go
 if err := log.Flush(); err != nil {
@@ -953,15 +1097,16 @@ envelope by default. No configuration is required.
   Windows Event Log, where they would otherwise truncate or reject it. Control
   characters and the RFC 3164-unsafe bytes (space, `[`, `]`, `:`, `<`, `>`) in
   `ApplicationName` are replaced with `_` before it is used as the syslog
-  tag, which is written into the record header ahead of the message.
+  tag, which is written into the record header ahead of the message. The same
+  goes for the `Hostname` and `Program` of a [destination](#several-destinations).
 - **One record, one line.** `RawJSON` compacts its argument, because valid JSON
   may carry newlines between tokens that would split the record for a
   newline-delimited reader. A raw newline inside a JSON string is not valid
   JSON, so compaction is lossless. It also rejects arguments that are not
   valid UTF-8 -- `encoding/json` does not check that, but JSON text has to be
   UTF-8 -- substituting `null` and reporting the reason through `BuildError`.
-  `Any` falls back to escaped text when a custom `MarshalJSON` returns
-  ill-formed UTF-8, for the same reason.
+  When a custom `MarshalJSON` returns ill-formed UTF-8, `Any` replaces each
+  such byte with U+FFFD, for the same reason.
 - **The envelope too.** Text that reaches the envelope from configuration or
   from an explicit caller is escaped where it is written: a custom
   `TimestampLayout`, and the function and file passed to `EventAt`. The
@@ -986,21 +1131,36 @@ Logger copies from `WithFields`, `WithError`, and `WithContext` share that lock
 with the original. Separate `Logger` values do not: two loggers pointed at one
 destination serialize only if that destination does it itself.
 
+A record that is waiting for the lock when the writer is replaced goes to the new
+writer, and one that is waiting when the logger is closed is dropped.
+`SetWriter`, `SetConfig`, and `Close` do not wait for a synchronous write that
+has already started, so it can still be finishing on the old destination when
+they return. Closing a regular file at that point is safe, because `os.File`
+completes the write first; a destination of your own has to do the same. A
+retired queue is drained before the call returns. While it drains, a record
+logged through the new writer can be written ahead of the queued ones.
+
 A destination that panics does not take the logger with it. A synchronous
 write releases the shared lock on its way out, so the panic reaches the call
 site that chose to log and later records still go through. A background write
 has no call site to propagate to, so the async writer reports the panic as a
 write error through `LastWriteError` and keeps running rather than taking the
-host process down. Only the async loop recovers the panic; synchronous writes,
-including the terminal-record fallback, propagate it to the caller.
+host process down. The goroutines behind [`Destinations`](#several-destinations)
+do the same. Synchronous writes, including the terminal-record fallback,
+propagate the panic to the caller.
 
 ## Writer Ownership
 
 The logger closes only the writers it opened itself. A syslog connection dialled
-from `SyslogHost` is closed when it is replaced or when the logger is closed, and
-an async or ring writer is drained and stopped. A writer supplied through
-`Config.Writer` or `SetWriter` belongs to the caller and is never closed, so
-handing the logger `os.Stderr` or a shared file stays safe.
+from `SyslogHost` is closed when it is replaced or when the logger is closed,
+and an async or ring writer is drained and stopped. So are the queues and
+connections of [`Destinations`](#several-destinations). A writer supplied
+through `Config.Writer`, `Destination.Writer`, or `SetWriter` belongs to the
+caller and is never closed, so handing the logger `os.Stderr` or a shared file
+stays safe. The same holds for a queue or connection taken from another logger
+with `GetWriter` or `Config().Writer`: only the logger that opened it closes it.
+While such a queue is open, that logger also reports the write errors and
+dropped records of the others that use it.
 
 ## Performance Guidance
 
@@ -1012,9 +1172,11 @@ For predictable hot-path performance:
 3. Guard expensive field construction with `Enabled`.
 4. Use async output only when moving destination latency off the caller is worth
    the queue and lifecycle complexity.
-5. Route only code you do not control through the [`log/slog`
+5. Give [destinations](#several-destinations) the logger's own format where you
+   can, because a second format encodes each record again.
+6. Route only code you do not control through the [`log/slog`
    handler](#logslog). Application hot paths belong on typed events.
-6. Benchmark with the same payload, features, writer semantics, and CPU count as
+7. Benchmark with the same payload, features, writer semantics, and CPU count as
    the alternatives being compared.
 
 The repository includes allocation regression coverage in
@@ -1034,51 +1196,71 @@ compare saved outputs with `benchstat`.
 
 ## Benchmarks
 
-The comparative suite in [`bench/`](bench/) drives iqlog, `rs/zerolog`,
-`phuslu/log`, and the standard library through the same payloads: the same
-fields, the same message, no timestamp and no caller unless the row says so,
-and `io.Discard` as the destination. The numbers below were measured on
-2026-09-24, on the tree of the commit that added this section, with Go 1.27.1
-on an AMD EPYC 9474F, pinned to one core (`taskset -c 15`, `-cpu 1`), five
-runs each, medians in ns/op. Every cell
-is allocation-free unless it says otherwise.
+The comparative suite in [`bench/`](bench/) logs the same fields and the same
+message through iqlog, `rs/zerolog`, `phuslu/log`, and the standard library,
+with `io.Discard` as the destination. iqlog writes a timestamp or a source only
+where the row says so. A dagger (†) marks a library that writes a timestamp in a
+row that does not ask for one, so compare that cell with iqlog's timestamp row
+as well. The numbers were measured on 2026-12-25, on the tree of the commit that
+updated this table, with Go 1.27.5 on an AMD EPYC 9474F (`-cpu 1`). Each is the
+median, in ns/op, of 40 passes over the suite. Every cell is allocation-free
+unless it says otherwise.
 
 | Benchmark | iqlog | zerolog | phuslu/log | log/slog |
 |---|---|---|---|---|
-| Disabled record | 1.0 | 8.7 | 1.9 | 6.8 |
-| Typed event, three fields | 133 | 154 | 156 | 1216 (2 allocs) |
-| Typed event with UTC timestamp | 162 | 268 | 168 | n/a |
-| Formatted message, three fields | 168 | 300 (1 alloc) | 277 | 783 (1 alloc) |
-| Three fields plus a struct through `Any` | 251 | 734 (3 allocs) | 459 | 1353 |
-| slog handler, disabled | 20 | 20 | 21 | 21 |
-| slog handler, three attributes | 468 | 607 | 471 | 1106 (2 allocs) |
-| slog handler with timestamp | 474 | 608 | 543 | n/a |
-| slog handler, groups | 386 | 644 | 401 | 697 |
-| slog handler with source | 496 | n/a | 648 | 2295 (8 allocs) |
-| slog handler, console format | 469 | n/a | n/a | 1051 |
+| Disabled record | 1.2 | 4.3 | 2.2 | 8.0 |
+| Typed event, three fields | 159 | 182 | 190† | 1434† (2 allocs) |
+| Typed event with UTC timestamp | 197 | 523 | 196 | n/a |
+| Formatted message, three fields | 209 | 388 (1 alloc) | 329† | 1752† (3 allocs) |
+| Three fields plus a struct through `Any` | 302 | 900 (3 allocs) | 602† | 2117† (2 allocs) |
+| slog handler, disabled | 22 | 22 | 22 | 24 |
+| slog handler, three attributes | 582 | 728† | 597† | 1427† (2 allocs) |
+| slog handler with timestamp | 585 | 990 | 718 | n/a |
+| slog handler, groups | 467 | 818† | 466† | 896† |
+| slog handler with source | 622 | n/a | 819† | 2896† (8 allocs) |
+| slog handler, console format | 593 | n/a | n/a | 1376† |
 
-Parallel benchmarks (`RunParallel`, eight cores, `taskset -c 8-15 ... -cpu 8`):
+Parallel benchmarks (`RunParallel`, `-cpu 8`):
 
 | Benchmark | iqlog | zerolog | phuslu/log | log/slog |
 |---|---|---|---|---|
-| Typed event, three fields | 17 | 38 | 30 | n/a |
-| slog handler, three attributes | 59 | 82 | 71 | 325 (2 allocs) |
+| Typed event, three fields | 26 | 42 | 32† | n/a |
+| slog handler, three attributes | 86 | 114† | 98† | 306† (2 allocs) |
 
-Two rows are close: the slog handler with three attributes leads phuslu by
-about 1%, and the disabled slog handler is a three-way tie at the 20 ns floor
-that slog's own record construction sets for every handler. Both were
-confirmed with interleaved runs of prebuilt binaries on the same core, which
-hold their variance to about 1%. The host was shared with an unrelated job
-during these runs (load average about 19 on 16 cores), which mostly widens the
-competitors' allocating paths; pinning keeps the iqlog rows within a few
-percent between runs. The raw output is checked in as
-[`bench/results.txt`](bench/results.txt). Numbers depend on hardware, Go
-version, payload, and writer configuration, so measure in your own
-environment before relying on them:
+Four rows are too close to call: the typed event with a UTC timestamp, the slog
+handler with three attributes and the one with groups, where iqlog and
+phuslu/log are within 3% of each other, and the disabled slog handler, where
+slog's own record construction sets a floor of about 22 ns for every library.
+The host was shared with other jobs during these runs (load average about 60 on
+48 cores), which makes every row slower than it is on an idle machine, so
+compare the columns rather than the absolute numbers.
+
+A second output for the same typed event, next to the logger's own JSON, was
+measured on 2027-01-01 in 80 passes:
+
+| Second output | ns/op |
+|---|---|
+| None | 159 |
+| JSON writer in `Destinations` | 323 |
+| Console writer in `Destinations` | 524 |
+| Console writer of a second, asynchronous logger | 461 |
+| JSON to a syslog server over TCP | 467 |
+| Console writer in `Destinations`, with the caller | 4520 (2 allocs) |
+| Console writer of a second logger, with the caller | 9891 (4 allocs) |
+
+These benchmarks run on one CPU, so the work of the goroutine behind a writer is
+part of the number. The row for the server is the log call alone, without the
+sending.
+
+The medians are checked in as [`bench/results.txt`](bench/results.txt). Numbers
+depend on hardware, Go version, payload, and writer configuration, so measure in
+your own environment before relying on them:
 
 ```bash
 cd bench
-taskset -c 15 go test -run '^$' -bench . -benchmem -count=5 -cpu 1 .
+for pass in $(seq 40); do
+	go test -run '^$' -bench . -benchmem -benchtime 100ms -count 1 -cpu 1 .
+done
 ```
 
 ## Migration And Compatibility
@@ -1088,8 +1270,8 @@ historical helpers remain as adapters:
 
 | Historical API | Preferred API |
 | --- | --- |
-| `NewIQLogger(false)` | `New(Config{Format: FormatConsole})` |
-| `NewIQLogger(true)` | `New(Config{Format: FormatJSON})` |
+| `NewIQLogger(false)` | `New(Config{IncludeTime: true})` |
+| `NewIQLogger(true)` | `New(Config{Format: FormatJSON, JSONTimeMode: JSONTimeUTC})` |
 | `NewGlobalIQLogger()` | `New(Config{IncludeTime: true, CallerDepth: 1})` |
 | `InfoWith()` | `InfoEvent()` |
 | `Warning(...)` | `Warn(...)` |
@@ -1098,7 +1280,7 @@ historical helpers remain as adapters:
 
 The historical context-first `Log(ctx, level, ...)` signature cannot coexist
 with `Log(level, ...)` because Go has no function overloading. See
-[`MIGRATION.md`](MIGRATION.md) for the complete mapping, including how
+[`MIGRATION.md`](MIGRATION.md) for the rest of the mapping, including how
 `log/slog` calls translate to typed events.
 
 `SetNewLine` is retained as a compatibility no-op. Every record is complete, and

@@ -19,24 +19,30 @@ const maxEventLogMessageBytes = 16 << 10
 // ReportEvent is safe for concurrent use; mu only guards release racing
 // writes.
 type eventLogWriter struct {
+	opener
 	mu  sync.RWMutex
 	log *eventlog.Log
+}
+
+// eventLogSource gives an unnamed application the source "iqlog". The registry
+// takes an empty name for the Application log's own key.
+func eventLogSource(name string) string {
+	if name == "" {
+		return "iqlog"
+	}
+	return name
 }
 
 // prepareNativeLog opens the Application event log with ApplicationName as
 // the event source ("iqlog" when empty). Register the source once with
 // InstallEventLogSource so records render without a "description cannot be
 // found" notice.
-func prepareNativeLog(cfg Config) (nativeLogWriter, error) {
-	source := cfg.ApplicationName
-	if source == "" {
-		source = "iqlog"
-	}
-	log, err := eventlog.Open(source)
+func prepareNativeLog(cfg Config, ws *writerState) (nativeLogWriter, error) {
+	log, err := eventlog.Open(eventLogSource(cfg.ApplicationName))
 	if err != nil {
 		return nil, err
 	}
-	return &eventLogWriter{log: log}, nil
+	return &eventLogWriter{opener: opener{ws}, log: log}, nil
 }
 
 // Write implements io.Writer. Records written through it are reported as
@@ -98,14 +104,15 @@ func (w *eventLogWriter) release() {
 
 // InstallEventLogSource registers source as an event source in the
 // Application log using the generic EventCreate.exe message template, so
-// records render cleanly in Event Viewer. It modifies the registry and
-// requires administrator privileges; run it once at install time. Remove
-// with RemoveEventLogSource.
+// records render cleanly in Event Viewer. An empty source is "iqlog", as an
+// empty ApplicationName is. It modifies the registry and requires
+// administrator privileges; run it once at install time. Remove with
+// RemoveEventLogSource.
 func InstallEventLogSource(source string) error {
-	return eventlog.InstallAsEventCreate(source, eventlog.Info|eventlog.Warning|eventlog.Error)
+	return eventlog.InstallAsEventCreate(eventLogSource(source), eventlog.Info|eventlog.Warning|eventlog.Error)
 }
 
 // RemoveEventLogSource removes a source registered by InstallEventLogSource.
 func RemoveEventLogSource(source string) error {
-	return eventlog.Remove(source)
+	return eventlog.Remove(eventLogSource(source))
 }

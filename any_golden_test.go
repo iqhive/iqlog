@@ -288,9 +288,9 @@ func goldenCases() []goldenCase {
 			wantConsole: "INFO v={1} pv={2} pp=&{3} t={4} The quick brown fox jumps over the lazy dog\n",
 		},
 		{
-			name:        "marshaler returning ill-formed UTF-8 falls back to escaped text",
+			name:        "ill-formed UTF-8 from a marshaler is replaced in place",
 			build:       func(e *Event) *Event { return e.Any("b", goldenBadUTF8Marshaler{}) },
-			wantJSON:    "{\"level\":\"INFO\",\"b\":\"{}\",\"message\":\"The quick brown fox jumps over the lazy dog\"}\n",
+			wantJSON:    "{\"level\":\"INFO\",\"b\":\"\ufffd\ufffd\",\"message\":\"The quick brown fox jumps over the lazy dog\"}\n",
 			wantConsole: "INFO b={} The quick brown fox jumps over the lazy dog\n",
 		},
 		{

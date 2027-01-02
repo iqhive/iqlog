@@ -33,6 +33,11 @@ const (
 	jsonTimestampLen = jsonTimePrefixLen + 10
 )
 
+// epochTimePrefix is the prefix for second zero. New events start with it
+// because every second can come from a caller's clock, so none is free to mean
+// that no prefix has been built.
+var epochTimePrefix = [jsonTimePrefixLen]byte([]byte(`{"time":"1970-01-01T00:00:00`))
+
 // writeDefaultJSONTimestamp appends {"time":"YYYY-MM-DDTHH:MM:SS.uuuuuuZ",
 // for a Unix second and nanosecond, which must lie in [0, 1e9). The field
 // carries microseconds, so the nanoseconds are truncated. This is the entry

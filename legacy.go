@@ -2,7 +2,6 @@ package iqlog
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -10,7 +9,7 @@ import (
 )
 
 func sprintln(args ...any) string {
-	return strings.TrimSuffix(fmt.Sprintln(args...), "\n")
+	return strings.TrimSuffix(fmt.Sprintln(printableArgs(args)...), "\n")
 }
 
 func Print(args ...any) {
@@ -29,7 +28,7 @@ func (l *Logger) Print(args ...any) {
 	if l.skipRecord(LevelInfo) {
 		return
 	}
-	l.Log(LevelInfo, fmt.Sprint(args...))
+	l.Log(LevelInfo, fmt.Sprint(printableArgs(args)...))
 }
 
 func (l *Logger) Printf(format string, args ...any) {
@@ -151,7 +150,7 @@ func addField(line *Event, key string, value any) {
 		if isNilPointer(value) {
 			line.Any(key, value)
 		} else {
-			line.Str(key, value.Error())
+			line.Str(key, errorText(value))
 		}
 	case time.Time:
 		line.Time(key, value)
@@ -159,8 +158,6 @@ func addField(line *Event, key string, value any) {
 		line.Duration(key, value)
 	case []byte:
 		line.Bytes(key, value)
-	case json.RawMessage:
-		line.RawJSON(key, value)
 	default:
 		line.Any(key, value)
 	}
