@@ -339,6 +339,43 @@ func TestNativeLogWrappedInAsyncIsNotReleased(t *testing.T) {
 	}
 }
 
+// A record keeps its level in the system log when the program hands the
+// logger's own writer back to it, or gives it to another logger.
+func TestNativeLogKeepsLevelsWhenReused(t *testing.T) {
+	for name, reuse := range map[string]func(l *Logger) (*Logger, error){
+		"SetWriter(GetWriter)":      func(l *Logger) (*Logger, error) { return l, l.SetWriter(l.GetWriter()) },
+		"SetWriter(Config.Writer)":  func(l *Logger) (*Logger, error) { return l, l.SetWriter(l.Config().Writer) },
+		"SetAsyncWriter(GetWriter)": func(l *Logger) (*Logger, error) { return l, l.SetAsyncWriter(l.GetWriter()) },
+		"from a queue": func(l *Logger) (*Logger, error) {
+			if err := l.SetAsyncWriter(l.GetWriter()); err != nil {
+				return nil, err
+			}
+			return l, l.SetWriter(l.Config().Writer)
+		},
+		"SetConfig(Config)": func(l *Logger) (*Logger, error) { return l, l.SetConfig(l.Config()) },
+		"another logger":    func(l *Logger) (*Logger, error) { return New(Config{Writer: l.GetWriter()}) },
+	} {
+		l := MustNew(Config{Writer: io.Discard})
+		fake := &fakeNativeWriter{}
+		installFakeNative(l, fake)
+		user, err := reuse(l)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		user.Info("info")
+		user.Error("error")
+		if err := user.Flush(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		records := fake.snapshot()
+		if len(records) != 2 || records[0].level != LevelInfo || records[1].level != LevelError {
+			t.Errorf("%s: got %+v, want an info and an error record", name, records)
+		}
+		_ = user.Close()
+		_ = l.Close()
+	}
+}
+
 func TestNativeLogReleasedOnSetConfigReplacement(t *testing.T) {
 	sync := MustNew(Config{Writer: io.Discard})
 	fake := &fakeNativeWriter{}

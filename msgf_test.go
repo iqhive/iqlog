@@ -173,9 +173,10 @@ func TestVetChecksFormats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, _ := exec.Command(goTool, "vet", "./testdata/formats").CombinedOutput()
+	// it exits with status 1 for the mistakes, which is an error as well
+	out, err := exec.Command(goTool, "vet", "./testdata/formats").CombinedOutput()
 	mistakes := strings.Count(string(source), `"%d", "text"`)
 	if found := strings.Count(string(out), "wrong type string"); found != mistakes {
-		t.Errorf("go vet found %d of %d wrong formats:\n%s", found, mistakes, out)
+		t.Errorf("go vet found %d of %d wrong formats (%v):\n%s", found, mistakes, err, out)
 	}
 }

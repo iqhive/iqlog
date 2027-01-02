@@ -216,7 +216,8 @@ func TestBothFormatsShowTheSameTime(t *testing.T) {
 				t.Fatalf("got %q and %q", console.got()[i], record)
 			}
 		}
-		if finer != (layout == "nanoseconds") {
+		// the clock of macOS itself has whole microseconds only
+		if wantFiner := layout == "nanoseconds" && runtime.GOOS != "darwin"; finer != wantFiner {
 			t.Errorf("layout %q: times finer than a microsecond: %v", layout, finer)
 		}
 	}
@@ -347,8 +348,8 @@ func TestSetJSONTimeModeBesideDestinations(t *testing.T) {
 	}
 }
 
-// IncludeTime is about console records only, but Config reports it for a JSON
-// logger as well. With a console destination it has to be what was given.
+// IncludeTime is about console records only, but a JSON logger keeps it for its
+// console destinations.
 func TestIncludeTimeRoundTripBesideConsoleDestination(t *testing.T) {
 	for _, given := range []bool{false, true} {
 		w := &recorder{}
@@ -1400,7 +1401,14 @@ func TestDestinationsBesideEveryOutput(t *testing.T) {
 		"SetWriter":           func() error { return l.SetWriter(&recorder{}) },
 		"SetAsyncWriter":      func() error { return l.SetAsyncWriter(&recorder{}) },
 		"SetRingBufferWriter": func() error { return l.SetRingBufferWriter(&recorder{}) },
-		"SetSyslogHost":       func() error { l.SetSyslogHost(collector.LocalAddr().String()); return nil },
+		"SetSyslogHost": func() error {
+			host := collector.LocalAddr().String()
+			if runtime.GOOS == "windows" && l.Config().SyslogHost != host {
+				want = append(want, "WARN Syslog is not supported on Windows. Host "+host+" will be ignored.\n")
+			}
+			l.SetSyslogHost(host)
+			return nil
+		},
 	} {
 		if err := set(); err != nil {
 			t.Fatal(err)

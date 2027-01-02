@@ -338,14 +338,16 @@ func (l *Logger) replaceWriter(w io.Writer, mode WriterMode, syslogHost string) 
 // destination underneath our own queue wrapper, as it is for a Config-built
 // async logger, so Config().Writer never hands the live wrapper back to a
 // SetConfig that would retire it, and the writer mode follows the wrapper so
-// the round trip keeps queueing. native and nativeLog stay unset: replacing
-// the writer stops native logging.
+// the round trip keeps queueing. nativeLog stays unset, because w is given
+// explicitly, but a system log writer that is handed back still gets levels.
 func (l *Logger) newOutputState(w io.Writer, mode WriterMode, syslogHost string) *outputState {
 	configured := unwrapQueue(w, &l.writer.writeMu)
 	aw, queue := w.(*asyncWriter)
+	native, _ := w.(nativeLogWriter)
 	next := &outputState{
 		out:        w,
 		configured: configured,
+		native:     native,
 		concurrent: queue || w == io.Discard,
 		syslogHost: syslogHost,
 		terminal:   l.colorsTerminal(l.config.Load(), configured),

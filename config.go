@@ -367,14 +367,12 @@ func (l *Logger) setConfig(input Config) error {
 			return err
 		}
 	}
-	var native nativeLogWriter
 	if cfg.NativeLog {
 		var err error
-		native, err = prepareNativeLog(cfg, l.writer)
+		configured, err = prepareNativeLog(cfg, l.writer)
 		if err != nil {
 			return err
 		}
-		configured = native
 	}
 	if nilWriter(configured) {
 		return errNilWriter
@@ -387,6 +385,7 @@ func (l *Logger) setConfig(input Config) error {
 		active = newAsyncWriter(configured, cfg.BufferSize, cfg.OverflowPolicy, l.queueError, &l.writer.writeMu)
 	}
 	snapshot := cfg.snapshot()
+	native, _ := configured.(nativeLogWriter)
 	next := &outputState{
 		out: active, configured: configured, native: native,
 		concurrent: cfg.ConcurrentWriter || configured == io.Discard || cfg.WriterMode != WriterSync,
@@ -439,16 +438,11 @@ func (l *Logger) Config() Config {
 	cfg := l.config.Load()
 	state := l.writer.active.Load()
 	set := l.writer.destinations.Load()
-	includeTime := cfg.includeTime
-	if set.uses(FormatConsole) {
-		// what was given, and not what a JSON logger makes of it
-		includeTime = cfg.consoleTime
-	}
 	return Config{
 		Format: cfg.format, Level: cfg.level, Writer: state.configured,
 		ConcurrentWriter: state.concurrentWriter,
 		EscapeFieldNames: cfg.escapeFieldNames,
-		IncludeTime:      includeTime, TimestampLayout: cfg.timestampLayout, JSONTimeMode: cfg.jsonTimeMode,
+		IncludeTime:      cfg.consoleTime, TimestampLayout: cfg.timestampLayout, JSONTimeMode: cfg.jsonTimeMode,
 		CallerDepth: cfg.callerDepth, CallerPathMode: cfg.callerPathMode, Color: cfg.colorForced, DisableColor: !cfg.color,
 		colorOff:        !cfg.color && !cfg.disableColor,
 		ApplicationName: cfg.applicationName, SyslogHost: state.syslogHost, NativeLog: state.nativeLog,

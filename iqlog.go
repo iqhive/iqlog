@@ -74,8 +74,9 @@ type outputState struct {
 	out        io.Writer
 	configured io.Writer
 	concurrent bool
-	// native is non-nil only when Config.NativeLog selected the platform
-	// system log, keeping the level-aware branch off the default path.
+	// native is set when the platform system log is the writer, whether
+	// Config.NativeLog selected it or a logger's own writer was handed back. It
+	// keeps the level-aware branch off the default path.
 	native nativeLogWriter
 
 	// The settings below describe the writer. Logger copies share it but keep

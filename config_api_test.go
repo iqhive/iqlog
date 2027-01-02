@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -32,8 +33,31 @@ func TestConfigValidationAndRoundTrip(t *testing.T) {
 	}
 	got := l.Config()
 	// the convenience name resolves to its layout in every mode
-	if got.Format != want.Format || got.Level != want.Level || got.Writer != w || !got.IncludeTime || got.JSONTimeMode != JSONTimeCustom || got.TimestampLayout != "2006-01-02T15:04:05.000Z07:00" || got.CallerDepth != 2 || !got.Color {
+	if got.Format != want.Format || got.Level != want.Level || got.Writer != w || got.IncludeTime || got.JSONTimeMode != JSONTimeCustom || got.TimestampLayout != "2006-01-02T15:04:05.000Z07:00" || got.CallerDepth != 2 || !got.Color {
 		t.Fatalf("round trip: %#v", got)
+	}
+}
+
+// A JSON logger has no use for IncludeTime, but its configuration can be used
+// for the console later.
+func TestConfigReportsIncludeTimeAsGiven(t *testing.T) {
+	for _, given := range []bool{false, true} {
+		for _, mode := range []JSONTimeMode{JSONTimeDisabled, JSONTimeUTC} {
+			buf := &syncBuffer{}
+			l := MustNew(Config{Format: FormatJSON, IncludeTime: given, JSONTimeMode: mode, Writer: buf})
+			cfg := l.Config()
+			if cfg.IncludeTime != given {
+				t.Errorf("IncludeTime %v with JSON time mode %v: got %v", given, mode, cfg.IncludeTime)
+			}
+			cfg.Format = FormatConsole
+			if err := l.SetConfig(cfg); err != nil {
+				t.Fatal(err)
+			}
+			l.Info("m")
+			if shows := strings.HasPrefix(buf.String(), "["); shows != given {
+				t.Errorf("IncludeTime %v with JSON time mode %v: got %q on the console", given, mode, buf.String())
+			}
+		}
 	}
 }
 
